@@ -1,7 +1,12 @@
-# Anthropic クラウドサンドボックス専用。
-# 使い方: docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
-# 事前に `cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt` を実行し、
-# Dockerfile の apt 行はコメントアウトすること（deb.debian.org が遮断されるため）。
+# Anthropic クラウドサンドボックス専用のオーバーライド。
+# 送信がTLS傍受プロキシ経由になるため、ホストネットワークとプロキシ環境変数を付与する。
+#
+# 使い方:
+#   cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
+#   docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
+#
+# ※ CAを置けば pip は通る。apt(git/build-essが必要な場合)は deb.debian.org が
+#   遮断されているため、このサンドボックスでは --build-arg INSTALL_APT=true は使えない。
 services:
   dev:
     build:

@@ -1,26 +1,44 @@
 # python-docker-dev
 
 Python の開発環境を Docker コンテナで再現するための最小構成。
+Docker さえ入っていれば、どのPC・どのクラウドでも同じ環境を立ち上げられる。
 
-## 必要なもの
-- Docker / Docker Compose が使えるPC
-
-## 使い方
+## 通常のPCでの使い方
 ```bash
-docker compose up -d --build   # ビルドして起動
-docker compose exec dev bash   # コンテナ内でシェル
+git clone https://github.com/tipo122/python-docker-dev.git
+cd python-docker-dev
+docker compose up -d --build
+docker compose exec dev bash
 docker compose exec dev python src/hello.py
-docker compose down            # 停止・削除
+docker compose down
+```
+カレントディレクトリが `/workspace` にマウントされ、ホスト側の編集が即コンテナに反映される。
+パッケージ追加は `requirements.txt` に書いて `docker compose up -d --build`。
+
+`git` や C拡張ビルド用の `build-essential` が要るときだけ:
+```bash
+docker compose build --build-arg INSTALL_APT=true
 ```
 
-カレントディレクトリが `/workspace` にマウントされるので、ホスト側で編集した
-ファイルはそのままコンテナから見えます。パッケージを足すときは
-`requirements.txt` に追記して `docker compose up -d --build`。
+## 社内プロキシ環境（TLS傍受あり）
+CA証明書を `certs/` に置いてからビルドすれば、HTTPS傍受環境でも pip が通る。
+```bash
+cp /path/to/corporate-ca.crt certs/
+docker compose up -d --build
+```
 
-## 社内プロキシ環境
-CA証明書が必要な場合は `certs/` に `*.crt` を置いてから build してください
-（自動で信頼ストアに取り込まれます）。
+## Anthropic クラウドサンドボックスでの再現
+```bash
+git clone https://github.com/tipo122/python-docker-dev.git
+cd python-docker-dev
+cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
+docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
+docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
+```
+（Dockerデーモンが止まっていれば先に `dockerd &` で起動。再起動のたびに必要。）
 
-## Anthropic クラウドサンドボックス専用
-`compose.cloud.yaml` を重ねて使います（詳細はファイル内コメント参照）。
-通常のPCでは使いません。
+## ファイル構成
+- `Dockerfile` … Python 3.13-slim ベース。CAは certs/ から取り込み、apt は任意。
+- `compose.yaml` … 汎用の起動設定。
+- `compose.cloud.yaml` … クラウド専用オーバーライド（ホストネット+プロキシ）。
+- `requirements.txt` / `src/` … 依存とコード。
