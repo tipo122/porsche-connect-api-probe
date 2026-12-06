@@ -121,8 +121,66 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
   - Macan S (2017, ガソリン) — `NOT_CONNECTED`（全不可）。
 - 生データは `out/live_capabilities_raw.json`（`.gitignore` 済・VIN含むためローカルのみ）。
 
+## 9. POI/目的地の「解決」API — ライブ検証で確定（2026-12-06）
+
+アプリの地点解決は **2系統に分かれている**ことを逆コンパイル＋ライブ検証で確認した。
+
+### 9.1 充電 POI 検索 = Porsche 自前 API（トークンで叩ける・ライブ確認済み）
+- ホストは `api.ppa.porsche.com/app/poi-search/poi-api-porsche/v1` の1つのみ（別ジオコーダ無し）。
+- `GET  …/v1/pois` … 既定の POI 一覧（`{pois:[...], paging:{...}}`、1件=`id`/`name`/`location.position{lat,lon}`/`charging{charge_point_operator, charging_devices[].charging_points[]{evse_id,connectors,current_type,power_specs}}` 等）。
+  - クエリは厳格検証。未知パラメータは一律 `HTTP 400 errorCode 10_00`。既知: `poi_ids` / `data_source_ext_ids` / `data_source_names`（特定POIの取得）。
+- `POST …/v1/pois/search` … **地理クエリ（フリーテキスト無し）**。ボディ `PoiManagementGeoQueryBody`：
+  - `{address?, path?, boundingBox?, perimeter?}` のいずれかを指定。
+  - `perimeter = {center:{lat,lon}, radius:<m>, includeRealRoadWeights?, orderByDistance?}` … **ライブ確認済み**。例: 東京駅(35.681236,139.767125) 半径3000m → `HTTP 200`・充電POI 112件（日本語名・座標・id 付き）。
+  - `boundingBox = {northEast:{lat,lon}, southWest:{lat,lon}, includeRealRoadWeights?, orderByDistance?}`。
+  - `path = {coordinates:[{lat,lon}], searchDistance, includeRealRoadWeights?, includeRealRoadDetours?, orderByDistance?}`（ルート沿い充電検索）。
+  - 取得した POI の `id`（UUID）が充電ウェイポイントの識別子になる（`ROUTE_CALCULATE` の `chargingParkID` 等へ）。
+- 認証は `/connect` と同じ: ヘッダ `User-Agent` / `X-Client-ID` / `Authorization: Bearer <token>`（別 apikey 不要で 200）。
+
+### 9.2 地名テキスト検索 = Google Places 委譲（Porsche トークンでは叩けない）
+- パッケージ `de.porsche.app.api.placessearch` の DTO に `searchQuery`/`provider`/`placeId`/`attributions`/`websiteUri`/`rating`、フィルタ種別 `ADDRESS`/`CITIES`/`ESTABLISHMENT`/`GEOCODE` があり、**Google Places 系プロバイダ**にアプリが委譲している。
+- したがって「東京駅」などの*地名→座標*のジオコーディングは Porsche API では解決できない。MCP/オーケストレータ側では別ジオコーダを使うか、ユーザに座標を確認する（＝必要時に聞く）ステップにする。
+
+### 9.3 結論（オーケストレーションでの役割分担）
+- **充電スポットの解決** → Porsche `pois/search`（perimeter/path）をライブで叩いて実データ（id・座標・出力）を得る。捏造しない。
+- **目的地の地名解決** → ジオコーダ or ユーザ確認。
+- **送信** → `ROUTE_CALCULATE`（座標直指定）／必要に応じ `DESTINATIONS_EDIT`。dry-run → ユーザ確認 → 実送信。
+
+## 10. ROUTE_CALCULATE の応答 — 「計算のみ」でプランを返す（ライブ検証済み・2026-12-06）
+
+- `POST .../connect/v1/vehicles/{VIN}/commands` に `{"key":"ROUTE_CALCULATE","payload":{…}}` を送ると、**同期応答**で結果が返る（ポーリング用の status id は返らない）。`status.result = "PERFORMED"`。
+- **重要**：ROUTE_CALCULATE は**計算してプランを返すだけ**で、車のナビには反映しない。実装 `domain/connect/routecalculation/service/i.java` も ROUTE_CALCULATE を1本発行して結果を返すのみ（`GUIDANCE_START`/`DESTINATIONS_EDIT` は発行しない）。車への確定は §11 の別コマンド。
+- 応答 `data`（`RouteCalculationCommandResultDataDto`）= `{formatVersion, routes[], vehicleInformation}`。
+  - `vehicleInformation` = `{batteryCapacityNetto, identifier, oem, source, vehicleName}`（例: Taycan 4S CT は netto **85.5 kWh**）。消費率などの調整パラメータは無い＝消費モデルはプランナー内部で車種から決定。
+  - `routes[0]` = `{summary, legs[], sections[]}`。
+    - `summary` = `lengthInMeters, travelTimeInSeconds, chargingStops, totalChargingTimeInSeconds, departureChargeInSoC, remainingChargeAtArrivalInSoC, batteryConsumptionInkWh, departureTime, arrivalTime, trafficDelayInSeconds …`。
+    - `legs[]`（充電 n 回なら n+1 本）。各 `leg.summary` に `arrivalTime/departureTime, lengthInMeters, travelTimeInSeconds, batteryConsumptionInkWh` と、最終レグ以外は **`chargingInformationAtEndOfLeg`**。
+    - `chargingInformationAtEndOfLeg` = `{chargingParkName, chargingParkUuid, chargingParkExternalId, chargingParkLocation{city,street,postalCode}, chargingParkOperatorName, chargingParkPowerInkW, chargingConnectionInfo{chargingPowerInkW, chargingVoltageInV, chargingCurrentInA, chargingPlugType, plugAndChargeSupport}, chargingStopType, chargingTimeInSeconds, targetChargeInSoC, targetChargeInkWh, chargingParkCategoryIds[]}`。
+    - `sections[]` は `TRAVEL_MODE` 等で、区間出力 `effectiveSpeedInKmh`/`batteryConsumptionInkWh` を持つ（＝これらは**結果側の出力**で入力ではない）。
+- **入力でチューニングできる/できない**（§5 の payload 20 フィールド基準）：
+  - できる: `currentChargeInSoC`（出発SoC。車のライブ BATTERY_LEVEL を入れられる）, `minChargeAtDestinationInSoC`, `minChargeAtChargingStopsInSoC`, `chargingStopsStrategy`(String), `avoid`[], `traffic`, `departAt`/`arriveAt`, `preferredMSPs`/`preferredPlugAndChargeProviders`, `alternativeRoutePaths`, `additionalWaypoints`(§5 の Waypoint), `chargingDestination`, `vehicleHasPlugAdapter`。
+  - **できない**: 希望速度・希望消費率の指定（該当フィールドが存在しない）。消費/速度は結果として返るのみ。
+
+## 11. 車への送信/設定コマンド（逆コンパイルで特定・未ライブ検証）
+
+ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
+
+- **`GUIDANCE_START`**（案内開始＝ルートを車に送る）: payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
+  - `routeOptions` = `{avoidTollRoads, avoidVignette, avoidMotorways, avoidFerries, avoidCarTrains, avoidSeasonallyLimited, preferHighPass, avoidHovLanes}`。
+  - `evRouteOptions` = `{tripPlaner(bool), minChargeAtDestination, minChargeAtChargingStops, preferBrandChargingServices, preferPlugAndCharge, preferSelectedPartner, allowChargingPlugAdapter}`。
+  - `guidanceDestinations[]` は目的地＋経由地。`Waypoint{waypoint:Point, chargingParkID, waypointType, pauseTimeInSeconds}` で**特定の充電park（UUID）を固定**できる（§6 の UUID が噛み合う）。`tripPlaner` を off にして経由地を完全指定すれば停車地点を固定可能。
+- **`DESTINATIONS_EDIT`**（目的地メモリ編集／送る）: payload `DestinationEditCommandPayload` = `{spin, destinationEntry, snapshotId}`。削除は `DestinationDeleteCommandPayload{spin, …}`。
+  - 保存目的地は `GET …?mf=DESTINATIONS` で取得でき、`Home` 属性のエントリから自宅座標を解決できる（§オーケストレーション実験で使用）。
+- **`GUIDANCE_SETTINGS_EDIT`**: payload = `{spin, avoidedChargingStations, avoidedChargingPointOperators, preferredChargingPointOperators}`（充電事業者の回避/優先の既定設定）。
+- **単位（Imperial/Metric）**：`METRIC/IMPERIAL/MPH/KMH/CELSIUS/FAHRENHEIT` はアプリ/車の**表示設定**側で、ROUTE_CALCULATE 応答の数値は常に SI（m, kWh, 秒, ℃）。表示変換はクライアント側で行う。
+- **制約**：送信で指定できるのは目的地・経由地（充電park固定）・回避/充電の各制約まで。外部で計算した任意の消費量・充電時間を車に強制する口は無い（充電量/時間は車/プランナーが計算）。
+
 ## 検証用スクリプト（このリポジトリ）
 
 - `probe_capabilities.py` … セッショントークンで各車両の capability を取得（読み取り専用）。
 - `send_route.py` … `ROUTE_CALCULATE` のテスト送信。デフォルト dry-run、`--send` で実送信。
-- どちらもコンテナ内で `python /workspace/<script>` 実行。認証は `porsche.session`（トークン）読み取りのみ。
+- `porsche_api.py` … 認証済みライブ・ヘルパ（トークン自動リフレッシュ＋生ステータス/ボディ表示）。
+  - `vehicles` … 車両一覧（読み取り）。
+  - `charging-search LAT LON [RADIUS_M]` … 充電 POI の perimeter 検索（読み取り・9.1 で確認済み）。
+  - `call METHOD PATH [JSON]` … 汎用。`GET` は自由。書き込み系（`POST` 等=車両コマンド）はユーザがボディを確認した後 `--yes-i-reviewed-this` を付けた時のみ実行。
+- いずれもコンテナ内で `python /workspace/<script>` 実行。認証は `porsche.session`（トークン）読み取りのみ。
