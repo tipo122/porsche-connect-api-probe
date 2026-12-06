@@ -5,3 +5,6 @@ data/
 tools/
 # CAは環境固有なので除外（置き場だけ残す）
 certs/*.crt
+# ライブAPI検証のトークン・キャプチャ（秘密情報、コミットしない）
+porsche.session
+porsche_captcha.html

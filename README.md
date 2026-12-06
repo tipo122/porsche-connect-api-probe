@@ -1,39 +1,82 @@
 # porsche-connect-api-probe
 
-Python の開発環境を Docker コンテナで再現するための最小構成。
-Docker さえ入っていれば、どのPC・どのクラウドでも同じ環境を立ち上げられる。
+Porsche Connect API を解析し、**Claude との会話からルート/充電プランを作って自分の Porsche（Taycan）のナビに送る**ことを目指すプロジェクト。
+最終形は Python 製の API を **Google Cloud Run 上で MCP サーバとして動かし**、Claude から車へルートを送れるようにする。
 
-## かんたん起動（Makefile・両環境対応）
-環境（通常PC / クラウド）を自動判別するので、どちらでも同じコマンドでよい。
+> 詳細は [`docs/`](docs/) を参照。開発を再開するとき・Claude が読み返すときは、まず
+> [`docs/DESIGN.md`](docs/DESIGN.md)（目的・設計・次の一手）と [`docs/FINDINGS.md`](docs/FINDINGS.md)（API解析結果）を読む。
+
+## ゴールと現状
+
+**ゴール**: 会話 → ルート/充電プラン作成 → Porsche ナビへ送信（MCP on Cloud Run）。
+
+**済**
+- Docker ベースの再現可能な Python 環境（本リポジトリ）。
+- APK (`com.porsche.one` v21.26.48) の逆コンパイル解析 → `ROUTE_CALCULATE` の payload・送信エンドポイント・コマンド/計測値一覧・解決用API を特定（[`docs/FINDINGS.md`](docs/FINDINGS.md)）。
+- `pyporscheconnectapi` でログイン → ライブで車両 capability を確認（Taycan で `ROUTE_CALCULATE` / `DESTINATIONS_EDIT` 有効）。
+- 検証スクリプト `probe_capabilities.py` / `send_route.py`（既定 dry-run）。
+
+**次**: POI検索の読み取りテスト → `ROUTE_CALCULATE` 実送信検証 → `DESTINATIONS_EDIT` → MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
+
+## 要点（API）
+
+- コマンド送信: `POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands`、ボディ `{ "key": "<CommandType>", "payload": {...} }`。
+- ルート計算: `ROUTE_CALCULATE`（座標＋min SoC。充電はサーバ自動計画、特定充電器はID明示も可）。
+- ナビに名前付き目的地を送る: `DESTINATIONS_EDIT`（`destinationEntry` に名前・住所・座標）。
+- 解決(ジオコーディング/充電器検索)は Porsche の POI検索・chargepoint API を使う（返るIDが payload と噛み合う）。
+- ライブラリ: [`pyporscheconnectapi`](https://github.com/cjne/pyporscheconnectapi)（新API対応）。認証は `identity.porsche.com`、CAPTCHA あり。
+
+## 開発環境（Docker）
+
+Python 3.13 のコンテナを立て、リポジトリを `/workspace` にマウントする。環境（通常PC / クラウド）を自動判別。
+
 ```bash
-make          # ヘルプ（ターゲット一覧）
+make          # ヘルプ
 make up       # ビルドして起動
 make shell    # コンテナ内シェル
-make run      # サンプル実行
+make run      # サンプル実行（src/hello.py）
 make down     # 停止・削除
 ```
-クラウドでは `make` が dockerd 起動と CA 配置も自動で行う。
-`make build APT=true` で git/build-essential 入りビルド（※クラウドでは apt 遮断のため不可）。
 
-## 通常のPCでの使い方
+パッケージ追加は `requirements.txt` に書いて `make up`（または `docker compose up -d --build`）。
+現在 `requirements.txt` に `pyporscheconnectapi` を含む。
+
+### 検証スクリプトの使い方（コンテナ内 `/workspace`）
+
+事前に一度ログインしてトークンを作る（password と CAPTCHA は手元で入力）:
+```bash
+make shell
+# コンテナ内で:
+porschecli -e <PorscheのEmail> -s /workspace/porsche.session -j list
+#   CAPTCHA が出たら porsche_captcha.html をブラウザで開いて文字を入力
+```
+
+capability 確認（読み取り専用）:
+```bash
+docker compose exec -T dev python /workspace/probe_capabilities.py /workspace/porsche.session
+```
+
+ルート送信テスト（既定は dry-run。実送信は `--send`）:
+```bash
+docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng>        # dry-run
+docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng> --send  # 実送信
+```
+
+> ⚠️ `--send` は実車への外向き操作。送信前に内容（JSON）を確認すること。
+> `porsche.session`（トークン）・`porsche_captcha.html`・`out/` は `.gitignore` 済み。VIN 等はコミットしない。
+
+## 通常PCでの素の起動
 ```bash
 git clone https://github.com/tipo122/porsche-connect-api-probe.git
 cd porsche-connect-api-probe
 docker compose up -d --build
 docker compose exec dev bash
-docker compose exec dev python src/hello.py
 docker compose down
 ```
-カレントディレクトリが `/workspace` にマウントされ、ホスト側の編集が即コンテナに反映される。
-パッケージ追加は `requirements.txt` に書いて `docker compose up -d --build`。
-
-`git` や C拡張ビルド用の `build-essential` が要るときだけ:
-```bash
-docker compose build --build-arg INSTALL_APT=true
-```
+`git` や C拡張ビルドが要るときだけ `docker compose build --build-arg INSTALL_APT=true`。
 
 ## 社内プロキシ環境（TLS傍受あり）
-CA証明書を `certs/` に置いてからビルドすれば、HTTPS傍受環境でも pip が通る。
+CA証明書を `certs/` に置いてからビルドすれば HTTPS 傍受環境でも pip が通る。
 ```bash
 cp /path/to/corporate-ca.crt certs/
 docker compose up -d --build
@@ -41,16 +84,18 @@ docker compose up -d --build
 
 ## Anthropic クラウドサンドボックスでの再現
 ```bash
-git clone https://github.com/tipo122/porsche-connect-api-probe.git
-cd porsche-connect-api-probe
 cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
 docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
 docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
 ```
-（Dockerデーモンが止まっていれば先に `dockerd &` で起動。再起動のたびに必要。）
+（Dockerデーモンが止まっていれば先に `dockerd &`。）
 
 ## ファイル構成
-- `Dockerfile` … Python 3.13-slim ベース。CAは certs/ から取り込み、apt は任意。
-- `compose.yaml` … 汎用の起動設定。
-- `compose.cloud.yaml` … クラウド専用オーバーライド（ホストネット+プロキシ）。
-- `requirements.txt` / `src/` … 依存とコード。
+- `Dockerfile` / `compose.yaml` / `compose.cloud.yaml` / `Makefile` … 開発環境。
+- `requirements.txt` / `src/` … 依存とサンプル。
+- `probe_capabilities.py` / `send_route.py` … API 検証スクリプト。
+- `docs/` … 設計・解析ドキュメント:
+  - [`DESIGN.md`](docs/DESIGN.md) … 目的・アーキテクチャ・意思決定・次の一手。
+  - [`FINDINGS.md`](docs/FINDINGS.md) … API リバースエンジニアリング結果。
+  - [`API_SURFACE.md`](docs/API_SURFACE.md) … エンドポイント/コマンド/計測値の一覧。
+  - [`ROUTE_CALCULATE.md`](docs/ROUTE_CALCULATE.md) … ROUTE_CALCULATE payload 詳細。

@@ -1,2 +1,3 @@
 # 使うパッケージをここに記載し、`docker compose up -d --build` で反映
 requests
+pyporscheconnectapi
