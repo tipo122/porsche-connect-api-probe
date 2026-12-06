@@ -8,9 +8,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY certs/ /usr/local/share/ca-certificates/extra/
 RUN update-ca-certificates 2>/dev/null || true
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        git build-essential \
-    && rm -rf /var/lib/apt/lists/*
+# git / build-essential が必要なときだけ入れる（既定オフ＝apt通信不要でどこでもビルド可）
+#   有効化: docker compose build --build-arg INSTALL_APT=true
+ARG INSTALL_APT=false
+RUN if [ "$INSTALL_APT" = "true" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends git build-essential \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 WORKDIR /workspace
 COPY requirements.txt .
