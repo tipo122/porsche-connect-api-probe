@@ -1,4 +1,4 @@
-# python-docker-dev — 両環境対応のショートカット
+# porsche-connect-api-probe — 両環境対応のショートカット
 # 通常PC と Anthropic クラウドサンドボックスを自動判別する。
 # 使い方: `make`（ヘルプ） / `make up` / `make shell` など。
 
@@ -25,7 +25,7 @@ ARGS ?= src/hello.py
 .PHONY: help prep up build shell run py exec down stop restart ps logs clean env
 
 help: ## このヘルプを表示
-	@echo "python-docker-dev  (環境: $(if $(filter 1,$(CLOUD)),CLOUD sandbox,normal PC))"
+	@echo "porsche-connect-api-probe  (環境: $(if $(filter 1,$(CLOUD)),CLOUD sandbox,normal PC))"
 	@echo ""
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 	  | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}'
