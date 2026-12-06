@@ -3,6 +3,18 @@
 Python の開発環境を Docker コンテナで再現するための最小構成。
 Docker さえ入っていれば、どのPC・どのクラウドでも同じ環境を立ち上げられる。
 
+## かんたん起動（Makefile・両環境対応）
+環境（通常PC / クラウド）を自動判別するので、どちらでも同じコマンドでよい。
+```bash
+make          # ヘルプ（ターゲット一覧）
+make up       # ビルドして起動
+make shell    # コンテナ内シェル
+make run      # サンプル実行
+make down     # 停止・削除
+```
+クラウドでは `make` が dockerd 起動と CA 配置も自動で行う。
+`make build APT=true` で git/build-essential 入りビルド（※クラウドでは apt 遮断のため不可）。
+
 ## 通常のPCでの使い方
 ```bash
 git clone https://github.com/tipo122/python-docker-dev.git
