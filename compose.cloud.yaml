@@ -1,0 +1,12 @@
+# Anthropic クラウドサンドボックス専用。
+# 使い方: docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
+# 事前に `cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt` を実行し、
+# Dockerfile の apt 行はコメントアウトすること（deb.debian.org が遮断されるため）。
+services:
+  dev:
+    build:
+      context: .
+      network: host
+      args: [HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy]
+    network_mode: host
+    environment: [HTTPS_PROXY, https_proxy, NO_PROXY, no_proxy]

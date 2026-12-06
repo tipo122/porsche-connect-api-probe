@@ -1,0 +1,11 @@
+services:
+  dev:
+    build: .
+    image: python-dev
+    container_name: python-dev
+    volumes:
+      - ./:/workspace
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    command: sleep infinity
