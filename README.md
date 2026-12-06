@@ -54,3 +54,28 @@ docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
 - `compose.yaml` … 汎用の起動設定。
 - `compose.cloud.yaml` … クラウド専用オーバーライド（ホストネット+プロキシ）。
 - `requirements.txt` / `src/` … 依存とコード。
+
+## Porsche Connect API の検証ワークフロー
+自分の車両・自分の Porsche ID アカウントでの個人的な相互運用性検証を目的とした作業用メモ。
+
+### 役割分担
+- **jadx（APKデコンパイル）= ホスト側で実行。** Java 製ツールなので `brew install jadx`（Mac）等で入れ、出力はテキストなのでコンテナからも読める。
+- **pyporscheconnectapi（送信テスト）= コンテナ内で実行。** 再現性のため `requirements.txt` に含めてある。
+
+### 秘密情報・解析対象の置き場（いずれも .gitignore 済み。絶対にコミットしない）
+- `data/session.json` … Porsche ログイントークン。**表示・外部送信禁止、自分のマシン内でのみ扱う。**
+- `apk/` … 解析対象の `*.apkm` / `*.apk`。
+- `out/` … jadx のデコンパイル出力。
+
+### 手順の概略
+```bash
+# 1) ホスト側で APK をデコンパイル（例）
+jadx -d out/jadx apk/com.porsche.one_*.apkm
+
+# 2) コンテナを起動して送信テスト
+make up
+make shell
+# コンテナ内: data/session.json を使って pyporscheconnectapi で読み取り→（明示の許可後に）送信
+```
+
+> 注意: `_send_command` 系はアカウントに**書き込む**。送信は毎回ペイロードを確認し、本人の明示的な許可を得てから。破壊的・不可逆な操作は送らない。リバースエンジニアリングは Porsche の規約に抵触する可能性があり、対象は自分の車両・アカウントに限る。

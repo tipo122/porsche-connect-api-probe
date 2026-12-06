@@ -5,3 +5,9 @@ data/
 tools/
 # CAは環境固有なので除外（置き場だけ残す）
 certs/*.crt
+
+# 秘密情報・解析対象は絶対にコミットしない（保険: フォルダ外に置かれても除外）
+session.json
+*.apkm
+*.apk
+*.dex
