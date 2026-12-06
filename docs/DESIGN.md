@@ -14,16 +14,31 @@ Claude との会話中に **ルート作成・充電プランを作り、それ�
 
 ## アーキテクチャ
 
+```mermaid
+flowchart TB
+    U["ユーザー"] --> C["Claude（会話）"]
+    C -- "MCP (HTTP/SSE)" --> M
+
+    subgraph CR["Cloud Run: Python MCP サーバ"]
+        direction TB
+        M["MCP ツール層"]
+        M --> T1["search_destination(text)"]
+        M --> T2["search_chargers(area/route)"]
+        M --> T3["plan_route(start, dest, minSoC)"]
+        M --> T4["send_to_car(mode)"]
+        A["payload 組立（決定的）"]
+        T3 --> A
+        T4 --> A
+        SEC[("Secret Manager<br/>refresh token")] --> M
+    end
+
+    T1 -- "POI検索" --> P
+    T2 -- "chargepoint" --> P
+    A -- "ROUTE_CALCULATE /<br/>DESTINATIONS_EDIT" --> P
+    P["Porsche API<br/>api.ppa.porsche.com/app"] --> CAR["Taycan のナビ"]
 ```
-Claude（会話） ──MCP(リモート, HTTP/SSE)── Cloud Run 上の Python MCP サーバ
-                                              │  解決＋組立（すべてサーバ側＝決定的）
-                                              │   1) search_destination(text) → POI検索 → {name,lat,lng,vwPoiReference}
-                                              │   2) search_chargers(area|route,条件) → chargepoint → {chargingParkUuid,name,powerKw,operator}
-                                              │   3) plan_route(start,dest,minSoC,prefs) → ROUTE_CALCULATE → ルート＋充電(ID付き)
-                                              │   4) send_to_car(mode) → DESTINATIONS_EDIT / ROUTE_CALCULATE
-                                              ▼
-                                       Porsche API (api.ppa.porsche.com/app) → 自分のTaycanのナビ
-```
+
+> Claude は意図を渡して候補から選ぶだけ。解決（ジオコーディング/充電器ID）と payload 組立は MCP サーバが Porsche API 由来の値で決定的に行う。
 
 ### 役割分担（重要な原則）
 - **Claude は「意図」を渡し、候補から選ぶだけ。** payload の ID・座標を**捏造しない**。
@@ -34,6 +49,49 @@ Claude（会話） ──MCP(リモート, HTTP/SSE)── Cloud Run 上の Pyth
 ### 2つのモード
 1. **座標＋SoC → 充電はサーバ自動**（素直・まず実装）: 目的地名→ジオコーディング→`ROUTE_CALCULATE`（min SoC 指定）。充電計画は Porsche 任せ。
 2. **特定充電器を明示指定**: POI/充電器検索でID取得 → `chargingParkID`/`chargingParkId` に入れて `ROUTE_CALCULATE`。
+
+### 送信フロー（例: ルート作成 → 車に送る）
+
+```mermaid
+sequenceDiagram
+    actor User as ユーザー
+    participant Claude
+    participant MCP as MCP (Cloud Run)
+    participant Porsche as Porsche API
+    participant Car as Taycan
+
+    User->>Claude: 「○○へ、到着時30%、急速充電優先」
+    Claude->>MCP: search_destination("○○")
+    MCP->>Porsche: POST /poi-search/.../pois/search
+    Porsche-->>MCP: 候補 [name, lat/lng, vwPoiReference]
+    MCP-->>Claude: 候補リスト
+    Claude->>MCP: plan_route(start, dest, minSoC=30)
+    MCP->>Porsche: POST /commands (ROUTE_CALCULATE)
+    Porsche-->>MCP: routes + 充電ストップ(ID付き)
+    MCP-->>Claude: ルート要約（充電/所要時間）
+    Claude->>User: ルート提示して確認
+    User->>Claude: 送信OK
+    Claude->>MCP: send_to_car(dest/route)
+    MCP->>Porsche: POST /commands (DESTINATIONS_EDIT / ROUTE_CALCULATE)
+    Porsche->>Car: ナビに反映
+    Porsche-->>MCP: ACCEPTED → status ポーリング完了
+    MCP-->>Claude: 送信完了
+```
+
+### コマンド送信の内部（全コマンド共通）
+
+```mermaid
+sequenceDiagram
+    participant MCP as MCP サーバ
+    participant API as Porsche API
+
+    MCP->>API: POST /app/connect/v1/vehicles/{VIN}/commands<br/>{ key, payload }
+    API-->>MCP: { status: { id, result: ACCEPTED } }
+    loop 完了まで
+        MCP->>API: GET /commands/{id}
+        API-->>MCP: status（IN_PROGRESS / SUCCESS / ERROR）
+    end
+```
 
 ### 認証（クラウド）
 - ログイン（email+password＋CAPTCHA）は **一度だけユーザーが実行**（Claude は password/CAPTCHA を扱わない）。

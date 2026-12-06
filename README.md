@@ -6,6 +6,18 @@ Porsche Connect API を解析し、**Claude との会話からルート/充電�
 > 詳細は [`docs/`](docs/) を参照。開発を再開するとき・Claude が読み返すときは、まず
 > [`docs/DESIGN.md`](docs/DESIGN.md)（目的・設計・次の一手）と [`docs/FINDINGS.md`](docs/FINDINGS.md)（API解析結果）を読む。
 
+## アーキテクチャ（概要）
+
+```mermaid
+flowchart LR
+    C["Claude（会話）"] -- "MCP (HTTP/SSE)" --> M["MCP サーバ<br/>(Cloud Run)"]
+    M -- "POI検索 / chargepoint" --> P["Porsche API<br/>api.ppa.porsche.com/app"]
+    M -- "ROUTE_CALCULATE /<br/>DESTINATIONS_EDIT" --> P
+    P --> CAR["Taycan のナビ"]
+```
+
+詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
+
 ## ゴールと現状
 
 **ゴール**: 会話 → ルート/充電プラン作成 → Porsche ナビへ送信（MCP on Cloud Run）。
