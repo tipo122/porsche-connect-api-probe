@@ -6,6 +6,10 @@ tools/
 # CAは環境固有なので除外（置き場だけ残す）
 certs/*.crt
 
+# ライブAPI検証のトークン・キャプチャ（秘密情報、コミットしない）
+porsche.session
+porsche_captcha.html
+
 # 秘密情報・解析対象は絶対にコミットしない（保険: フォルダ外に置かれても除外）
 session.json
 *.apkm
