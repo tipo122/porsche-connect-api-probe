@@ -26,9 +26,11 @@ flowchart LR
 - Docker ベースの再現可能な Python 環境（本リポジトリ）。
 - APK (`com.porsche.one` v21.26.48) の逆コンパイル解析 → `ROUTE_CALCULATE` の payload・送信エンドポイント・コマンド/計測値一覧・解決用API を特定（[`docs/FINDINGS.md`](docs/FINDINGS.md)）。
 - `pyporscheconnectapi` でログイン → ライブで車両 capability を確認（Taycan で `ROUTE_CALCULATE` / `DESTINATIONS_EDIT` 有効）。
-- 検証スクリプト `probe_capabilities.py` / `send_route.py`（既定 dry-run）。
+- 検証スクリプト `probe_capabilities.py` / `send_route.py`（既定 dry-run）/ `porsche_api.py`（ライブ・ヘルパ）。
+- **ライブで確認**: 充電POI検索 `POST …/pois/search`（perimeter）、保存目的地 `GET …?mf=DESTINATIONS`（`Home` から自宅解決）、`ROUTE_CALCULATE`（**計算のみ**で充電プランを返す）。
+- **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 
-**次**: POI検索の読み取りテスト → `ROUTE_CALCULATE` 実送信検証 → `DESTINATIONS_EDIT` → MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
+**次**: `GUIDANCE_START`/`DESTINATIONS_EDIT` の実送信検証 → MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
 
 ## 要点（API）
 
@@ -111,6 +113,7 @@ docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
   - [`FINDINGS.md`](docs/FINDINGS.md) … API リバースエンジニアリング結果。
   - [`API_SURFACE.md`](docs/API_SURFACE.md) … エンドポイント/コマンド/計測値の一覧。
   - [`ROUTE_CALCULATE.md`](docs/ROUTE_CALCULATE.md) … ROUTE_CALCULATE payload 詳細。
+  - [`ORCHESTRATION.md`](docs/ORCHESTRATION.md) … 会話→API解決→プラン取得→独立物理検証の実験ログ。
 - `Dockerfile` … Python 3.13-slim ベース。CAは certs/ から取り込み、apt は任意。
 - `compose.yaml` … 汎用の起動設定。
 - `compose.cloud.yaml` … クラウド専用オーバーライド（ホストネット+プロキシ）。
