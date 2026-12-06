@@ -1,4 +1,4 @@
-# python-docker-dev
+# porsche-connect-api-probe
 
 Python の開発環境を Docker コンテナで再現するための最小構成。
 Docker さえ入っていれば、どのPC・どのクラウドでも同じ環境を立ち上げられる。
@@ -17,8 +17,8 @@ make down     # 停止・削除
 
 ## 通常のPCでの使い方
 ```bash
-git clone https://github.com/tipo122/python-docker-dev.git
-cd python-docker-dev
+git clone https://github.com/tipo122/porsche-connect-api-probe.git
+cd porsche-connect-api-probe
 docker compose up -d --build
 docker compose exec dev bash
 docker compose exec dev python src/hello.py
@@ -41,8 +41,8 @@ docker compose up -d --build
 
 ## Anthropic クラウドサンドボックスでの再現
 ```bash
-git clone https://github.com/tipo122/python-docker-dev.git
-cd python-docker-dev
+git clone https://github.com/tipo122/porsche-connect-api-probe.git
+cd porsche-connect-api-probe
 cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
 docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
 docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
