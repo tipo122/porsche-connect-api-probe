@@ -29,6 +29,7 @@ flowchart LR
 - 検証スクリプト `probe_capabilities.py` / `send_route.py`（既定 dry-run）/ `porsche_api.py`（ライブ・ヘルパ）。
 - **ライブで確認**: 充電POI検索 `POST …/pois/search`（perimeter）、保存目的地 `GET …?mf=DESTINATIONS`（`Home` から自宅解決）、`ROUTE_CALCULATE`（**計算のみ**で充電プランを返す）。
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
+- **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
 **次**: `GUIDANCE_START`/`DESTINATIONS_EDIT` の実送信検証 → MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
 

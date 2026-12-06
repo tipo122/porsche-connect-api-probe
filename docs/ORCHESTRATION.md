@@ -64,3 +64,65 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
 - ROUTE_CALCULATE は計算のみだが車コマンドチャネルへの POST のため、Claude Code の auto モードでは安全分類器がブロックする。実行には権限モードの切替（都度承認）またはユーザ承認が必要。
 - 車への確定（`GUIDANCE_START`/`DESTINATIONS_EDIT`）は外部書き込み。payload 提示 → ユーザ承認 → 送信、の順を厳守。
 - VIN・トークン・位置を含む生データはコミットしない（`.gitignore` 済み、一時ファイルは都度削除）。
+
+## 6. 走行ペースと充電ストップ最適化（2026-12-06 追記）
+
+### 6.1 ペース感度（+15mph の比較）
+独立物理モデルで走行ペースを変えて比較（実標高・実気象、Taycan 4S CT 想定）。
+
+| ペース | 総消費 | 効率 | 走行時間(532mi) |
+|---|---|---|---|
+| 75 mph（基準） | 172 kWh | 323 Wh/mi | 7.1 h |
+| **85 mph（≒制限70+15）** | **200 kWh** | **375 Wh/mi** | **6.3 h** |
+
+- +15mph で**総消費 約+16%**。走行は −約50分だが、増えた消費分の充電で +約10〜15分 → **ネット約35〜40分短縮**。
+- **速度は API に送れない**（ROUTE_CALCULATE/GUIDANCE_START に速度入力なし）。速く走る前提を車に反映したいときは、速度ではなく `evRouteOptions.minChargeAtChargingStops` / `minChargeAtDestination`（SoC下限）を上げる。
+
+### 6.2 「出発SoC ≤ 80%」制約下のストップ最適化
+85mph では、元の3ストップのままだと長レグで**出発82〜83%が必要**＝70%超のテーパ領域に入り充電が遅くなる。これを避けるため、以下で停車を再配置する最適化を実装・実行した。
+
+- **候補充電器**: ライブ `POST …/pois/search`（perimeter をルート沿い複数点）で取得。**CCS対応（`type2_ccs` 等）・DC≥150kW のみ**（Taycan は CCS。Tesla専用コネクタは除外。Porsche 公式プランも CCS の EA を選ぶ）。
+- **消費**: 指定ペースの物理モデルで累積消費 E(d) を算出。
+- **充電時間**: Taycan 800V のテーパ曲線（~250kW@<40% → ~80kW@75–80%）で区間積分。
+- **最適化**: 出発≤80% / 各停車到着≥10% / 目的地≥10–15% を満たしつつ停車数最小＋テーパ回避（高速域に収める）で配置。
+
+**結果（85mph・出発≤80%・自宅≥15%）**:
+
+| # | スポット | 地点 | 出力 | 到着→出発 | 充電 |
+|---|---|---|---|---|---|
+| 1 | Monta PowerStation | Baker ~101mi | 360kW | 23%→80% | 17分 |
+| 2 | Electrify America (Comfort Inn) | Mojave ~221mi | 350kW | 20%→80% | 18分 |
+| 3 | Electrify America (Harris Ranch) | Coalinga ~384mi | 350kW | 15%→79% | 19分 |
+| 🏁 | 自宅 | Sunnyvale 533mi | — | 到着15% | — |
+
+- 全停車の出発が **80%以内**（80/80/79%）に収まり、テーパ領域をほぼ使わない。充電合計 54分／走行 6.3h／総計 約7.4h。
+- 元の公式停車（Baker 89mi 起点）だと 85mph では出発82〜83%＝80%違反。**1本目を ~101mi に後ろ倒し＋各到着を 15〜23% まで使う**ことで3ストップのまま80%以内を達成。
+
+### 6.3 構造的な制約（重要）
+- **停車ごとの「上限SoC」フィールドは API に無い**。`minChargeAtChargingStops` は下限のみ。したがって「≤80%」は**停車の配置**で達成する設計で、実走時に車が再プランすれば80%超を選ぶ可能性は残る（ハードキャップではない）。
+- `guidanceDestinations` の要素構造は逆コンパイルからの再構成で**未ライブ検証**。充電ウェイポイントは `chargingParkID`（UUID・確定）に加え `waypoint:{lat,lon}` も併記すべき。→ **送信実験で裏取りが必要**。
+- テーパ曲線・車両諸元（質量/CdA/Crr/効率）は推定値。充電器は Porsche POI DB 由来の実在スポット。
+
+### 6.4 修正版 GUIDANCE_START ペイロード（例・未送信）
+```json
+{
+  "key": "GUIDANCE_START",
+  "payload": {
+    "spin": null,
+    "guidanceDestinations": [
+      {"chargingParkID": "<Baker/Monta UUID>",     "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
+      {"chargingParkID": "<Mojave EA UUID>",        "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
+      {"chargingParkID": "<Coalinga EA UUID>",      "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
+      {"waypoint": {"latitude": 37.3874, "longitude": -121.9940}, "chargingParkID": null, "waypointType": "destination", "pauseTimeInSeconds": 0}
+    ],
+    "expirationTime": null,
+    "routeOptions": {"avoidTollRoads": false, "avoidVignette": false, "avoidMotorways": false, "avoidFerries": false, "avoidCarTrains": false, "avoidSeasonallyLimited": false, "preferHighPass": false, "avoidHovLanes": false},
+    "evRouteOptions": {"tripPlaner": true, "minChargeAtDestination": 15, "minChargeAtChargingStops": 15, "preferPlugAndCharge": true, "preferSelectedPartner": false, "allowChargingPlugAdapter": false}
+  }
+}
+```
+→ 実 UUID は実行時にライブ ROUTE_CALCULATE / POI 検索から取得して埋める。送信は `GUIDANCE_START` の構造をライブ検証し、ユーザ承認を得てから。
+
+### 6.5 次段階（この順で進める）
+1. **送信実験**: `GUIDANCE_START`（まずは最小構成＝目的地のみ、次に充電ウェイポイント付き）を実際に車へ送り、応答・ナビ反映・payload 構造を検証。要ユーザ明示承認。
+2. **自動化サービス実装**: 上記フロー（現在地/目的地解決→ROUTE_CALCULATE→指定ペースの物理モデル→CCSライブ検索→テーパ最適化→GUIDANCE_START 生成）を **走行ペースを引数**に取る MCP サーバとして実装し、Cloud Run へ。送信は明示確認必須。
