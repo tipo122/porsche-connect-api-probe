@@ -1,3 +1,5 @@
 # 使うパッケージをここに記載し、`docker compose up -d --build` で反映
 requests
+
+# Porsche Connect API 検証用（コンテナ内で送信テストに使う）
 pyporscheconnectapi
