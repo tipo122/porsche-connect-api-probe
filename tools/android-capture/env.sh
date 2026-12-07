@@ -32,6 +32,7 @@ export PROXY_HOST="${PROXY_HOST:-10.0.2.2}"   # host loopback as seen from the e
 export PROXY_PORT="${PROXY_PORT:-8080}"
 export FRIDA_VERSION="${FRIDA_VERSION:-16.7.19}"  # 16.x bundles the Java bridge the scripts need
 export FLOWS="$WORK/flows.mitm"
+export SSL_DUMP="${SSL_DUMP:-$WORK/ssl-plaintext.bin}"   # SSL_write/SSL_read plaintext dump (capture-ssl.sh)
 
 # Pinned frida interception/unpinning scripts (AGPL; downloaded by setup.sh, never vendored).
 export HTK_REF="${HTK_REF:-main}"

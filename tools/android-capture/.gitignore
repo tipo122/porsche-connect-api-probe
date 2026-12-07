@@ -1,2 +1,4 @@
 # Runtime artifacts and third-party (AGPL) scripts — never committed
 .work/
+__pycache__/
+*.pyc

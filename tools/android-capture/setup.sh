@@ -52,16 +52,24 @@ fi
 
 # 7) frida interception/unpinning scripts (AGPL; downloaded, not vendored) --
 log "downloading HTTP Toolkit frida scripts ($HTK_REF)"
+# Upstream repo paths. The android-* scripts live under android/; the native-*
+# hooks and config.js are at the repo root. We save each by basename so
+# driver_attach.py can load them from a flat frida-scripts/ dir.
 scripts=(
-  native-connect-hook.js native-tls-hook.js
-  android-disable-root-detection.js android-proxy-override.js
-  android-system-certificate-injection.js android-certificate-unpinning.js
+  native-connect-hook.js
+  native-tls-hook.js
+  android/android-disable-root-detection.js
+  android/android-proxy-override.js
+  android/android-system-certificate-injection.js
+  android/android-certificate-unpinning.js
 )
 for s in "${scripts[@]}"; do
-  curl -fsSL "$HTK_RAW/$s" -o "$WORK/frida-scripts/$s"
+  curl -fsSL "$HTK_RAW/$s" -o "$WORK/frida-scripts/$(basename "$s")" \
+    || die "download failed: $s (upstream layout may have changed; check $HTK_RAW/$s)"
 done
-# config.js template, with our CA + proxy injected
-curl -fsSL "$HTK_RAW/config.js" -o "$WORK/frida-scripts/config.js.tmpl"
+# config.js template (repo root), with our CA + proxy injected below
+curl -fsSL "$HTK_RAW/config.js" -o "$WORK/frida-scripts/config.js.tmpl" \
+  || die "download failed: config.js"
 python3 -I - "$CA" "$WORK/frida-scripts/config.js.tmpl" "$WORK/frida-scripts/config.js" \
   "$PROXY_HOST" "$PROXY_PORT" <<'PY'
 import sys, re
