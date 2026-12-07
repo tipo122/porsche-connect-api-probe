@@ -31,7 +31,7 @@ flowchart LR
 - Docker ベースの再現可能な Python 環境（本リポジトリ）。
 - APK (`com.porsche.one` v21.26.48) の逆コンパイル解析 → `ROUTE_CALCULATE` の payload・送信エンドポイント・コマンド/計測値一覧・解決用API を特定（[`docs/FINDINGS.md`](docs/FINDINGS.md)）。
 - `pyporscheconnectapi` でログイン → ライブで車両 capability を確認（Taycan で `ROUTE_CALCULATE` / `DESTINATIONS_EDIT` 有効）。
-- 検証スクリプト `probe_capabilities.py` / `send_route.py`（既定 dry-run）/ `porsche_api.py`（ライブ・ヘルパ）。
+- 検証スクリプト `probe_capabilities.py` / `send_route.py`（`ROUTE_CALCULATE`、既定 dry-run）/ `send_guidance.py`（`GUIDANCE_START`＝車への送信、既定 dry-run）/ `porsche_api.py`（ライブ・ヘルパ）。
 - **ライブで確認**: 充電POI検索 `POST …/pois/search`（perimeter）、保存目的地 `GET …?mf=DESTINATIONS`（`Home` から自宅解決）、`ROUTE_CALCULATE`（**計算のみ**で充電プランを返す）。
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
@@ -78,13 +78,22 @@ capability 確認（読み取り専用）:
 docker compose exec -T dev python /workspace/probe_capabilities.py /workspace/porsche.session
 ```
 
-ルート送信テスト（既定は dry-run。実送信は `--send`）:
+ルート計算テスト（`ROUTE_CALCULATE`。既定は dry-run。実送信は `--send`）:
 ```bash
 docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng>        # dry-run
 docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng> --send  # 実送信
 ```
 
-> ⚠️ `--send` は実車への外向き操作。送信前に内容（JSON）を確認すること。
+車への送信テスト（`GUIDANCE_START`。純正アプリの「車に送信」= §13.4 の実測構造を再現。既定 dry-run）:
+```bash
+# dry-run（単一／多拠点。最後が最終目的地）
+docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,name>"
+docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,A>" --dest "<lat,lng,B>"
+# 実車のナビへ送信（要・内容確認）
+docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,name>" --send
+```
+
+> ⚠️ `--send` は実車への外向き操作（特に `GUIDANCE_START` は車のナビに書き込む）。送信前に内容（JSON）を確認すること。
 > `porsche.session`（トークン）・`porsche_captcha.html`・`out/` は `.gitignore` 済み。VIN 等はコミットしない。
 
 ## 通常PCでの素の起動
@@ -115,7 +124,7 @@ docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
 ## ファイル構成
 - `Dockerfile` / `compose.yaml` / `compose.cloud.yaml` / `Makefile` … 開発環境。
 - `requirements.txt` / `src/` … 依存とサンプル。
-- `probe_capabilities.py` / `send_route.py` … API 検証スクリプト。
+- `probe_capabilities.py` / `send_route.py` / `send_guidance.py` / `porsche_api.py` … API 検証スクリプト。
 - `docs/` … 設計・解析ドキュメント:
   - [`DESIGN.md`](docs/DESIGN.md) … 目的・アーキテクチャ・意思決定・次の一手。
   - [`FINDINGS.md`](docs/FINDINGS.md) … API リバースエンジニアリング結果。
