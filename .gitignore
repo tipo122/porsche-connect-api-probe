@@ -2,7 +2,10 @@
 apk/
 out/
 data/
-tools/
+# tools/ は作業用で除外。ただしキャプチャ環境のスクリプト一式だけ追跡する
+# （.work/ の成果物・バイナリは tools/android-capture/.gitignore で除外）
+tools/*
+!tools/android-capture/
 # CAは環境固有なので除外（置き場だけ残す）
 certs/*.crt
 
