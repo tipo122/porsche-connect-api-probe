@@ -165,7 +165,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
 
 ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
 
-> ⚠️ 下記 `GUIDANCE_START` はプラットフォームの正規コマンドだが**この個体(J1 Taycan)の capability に無く発行不可**（§12.1）。経由地つき多拠点ルートの「車に送信」はクラウド経由では成立せず、実際は CARIAD GenX 近接リンクで行われる（**§13 で確定**）。
+> ⚠️ 下記 `GUIDANCE_START` について: §12.1 のライブ試行は 424 で通らなかったが、ペイロード/前提不足の可能性があり**対応可否は未確定**。経由地つき多拠点ルートの「車に送信」がクラウド経路かローカル(CARIAD GenX)経路かは**未決定**（**§13** 参照・要実機検証）。
 
 - **`GUIDANCE_START`**（案内開始＝ルートを車に送る）: payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
   - `routeOptions` = `{avoidTollRoads, avoidVignette, avoidMotorways, avoidFerries, avoidCarTrains, avoidSeasonallyLimited, preferHighPass, avoidHovLanes}`。
@@ -225,34 +225,30 @@ POST /connect/v1/vehicles/{VIN}/commands
 ### 12.6 検証後の残置物
 - テストで追加した目的地が 2件メモリに残存: `MCP TEST`(Las Vegas, 以前) と `MCP ROUTE TEST`(Las Vegas, 今回)。不要なら §12.4 の `DESTINATIONS_DELETE` で各 uuid を指定して削除する。
 
-## 13. 多拠点ルートの「車に送信」= CARIAD GenX 近接リンク（クラウド不可・確定 2026-12-07）
+## 13. 多拠点ルートの「車に送信」の経路 — 未決定（要実機検証、2026-12-07）
 
-### 13.1 実地観測（クラウド側は無反応）
-アプリで**順序つき多拠点ルート**（経由地あり）を実車に送信し、送信前後＋7.5分後の計測値スナップショットを比較（読み取りのみ）:
+> 本節は当初「クラウド不可・CARIAD GenX ローカルで確定」と記述したが、根拠が不十分だったため中立化した。
+> 確定した事実と、まだ断定できない点を分けて記す。
 
-| 計測値 | 送信前後の変化 |
-|---|---|
-| `DESTINATIONS` | **snapshotId 不変**（送信をまたいで `28d8d192…` 固定）。`destinationEntries` の追加・削除・順序変更ゼロ。差分は Google 参照の `expirationTime` が数十秒揺れるだけ（バックグラウンド更新・ルート無関係） |
-| `DEPARTURES` | 内容同一（`lastModified` のみ） |
-| `GPS_LOCATION` | 同一 |
+### 13.1 確定している事実
+- **(a) 実地観測**: 順序つき多拠点ルートを実車に送信し、送信前後＋7.5分後の計測値を比較（読み取りのみ）。`DESTINATIONS` は **snapshotId 不変**（`28d8d192…` 固定）・エントリ増減/順序変更ゼロ（差分は Google 参照 `expirationTime` の揺れのみ）、`DEPARTURES`/`GPS_LOCATION` も内容同一。→ **多拠点ルートは目的地メモリ(`DESTINATIONS`)には保存されない。**
+- **(b) 静的解析**: CARIAD GenX の近接リンクが実在する。TCPプランナのルート画面 `.../turbochargingplanner/route/view/f.java` が GenX BLE スタック（`BluetoothClient`/`ChannelConfig`/`EdDSASigning`/`keyexchange.*`/`RhmiService`）を取り込み、実コードに **BLE GATT 書き込み**と `sendData(): … to '<VIN>'`（生バイト送出）が存在。`TransportType={BLE,IAP2,WiFi}`（近接のみ）、`Antenna={INNER,OUTER}`。目的地は RHMI アプリ `MyDestinationsPorsche.rhmiapp` でPCMに供給（`MyDestinationsProvider.getDestinations()` を公開し車が読む）。
+- **(c) 静的解析（弱い否定）**: 送出系ドメイン（guidancesync/destinationsync/poisync）の**限定的な**検索ではクラウドPOSTが見つからなかった。
 
-→ 多拠点ルートは**クラウドの connect 計測API（DESTINATIONS/DEPARTURES/GPS）に一切現れない**。目的地メモリは触られていない。
+### 13.2 まだ断定できない点（ここを結論にしてはいけない）
+- **(a)の観測は local か cloud かを区別できない。** 多拠点ルートは“アクティブ案内”で目的地メモリに載らないため、GenX ローカルでも、クラウドの案内コマンド（例 `GUIDANCE_START`）でも、どちらでも `DESTINATIONS` は不変になる。「クラウド計測に現れない」=「クラウド非経由」ではない。
+- **(b) GenX ローカルの実在は、それが今回の送信に使われた証明ではない。** 近接時に使う別トランスポートである可能性がある。
+- **`GUIDANCE_START` 非対応という以前の判定は未確定。** 424 応答はバックエンドがコマンドを認識しつつ依存条件不足を示すもので、テスト時のペイロード/前提不足が原因の可能性。capability に guidance が列挙されないのも別分類の仕様かもしれない。
+- **(c) は弱い否定**（限定的 grep）。クラウドの poi-sync／ルート保管経路の不在を証明していない。
 
-### 13.2 ディスアセンブルで特定した実経路（電話↔車の近接リンク）
-`com.porsche.one` v21.26.48 の逆コンパイル結果より:
+### 13.3 決着させる実機テスト（未実施）
+1. **未ペアリング端末・遠隔送信**: 車と Bluetooth 未接続・車から離れた場所で、同一 Porsche ID の別端末（車に QR ペア未実施が理想）から多拠点ルートを送信 → 車で再現されるか。再現されれば**クラウド/アカウント経路**、接続時のみ効けば**ローカル経路**。
+2. **アプリ実通信の採取**: 送信時の HTTP を proxy で観測し、実エンドポイントを特定（本来これを最初に行うべき）。
+3. **`GUIDANCE_START` を正ペイロードで再試行**（実送信・要・明示承認）。
 
-- **TCPプランナのルート画面** `de/porsche/mobile/paf/domain/turbochargingplanner/route/view/f.java` が GenX BLE スタック一式を取り込む: `genx.bluetooth.BluetoothClient`/`BluetoothClientManager`/`ChannelConfig`、`genx.Car2PhoneMode`/`Channel`/`Client`/`VehicleAntenna(Transport)Impl`/`VehicleManagerImpl`、`genx.crypto.EdDSASigning`、`genx.keyexchange.*`、`rhmi.service.RhmiService`。
-- 実コードに **BLE GATT 書き込み**（`BluetoothGattCharacteristic`）と `sendData(): Failed to send '0x…' at '<Address>' to '<VIN>'`（車へ生バイト送出）、**EdDSA署名＋暗号鍵交換**（車とのペアリング）が存在。HTTP ではない。
-- 電話→車のトランスポートは enum `genx.TransportType = { BLE(0), IAP2(1), WiFi(2) }` の**3つだけ＝近接のみ。クラウド/リモート値は存在しない**。`genx.Antenna = {INNER, OUTER}`（車の内外アンテナ）。
-- 目的地/ルートは **RHMI アプリ**としてPCM（ヘッドユニット）に供給: `assets://MyDestinationsPorsche.rhmiapp` / `.hmisdkapp`（キー `"DESTINATIONS"`、`de/porsche/mobile/paf/domain/pcmservices/mydestinations/a.java`）。電話側は `MyDestinationsProvider.getDestinations()` ＋変更フローを**公開**し、車が GenX 越しに読み取る（`de/porsche/app/domain/rhmi/mydestinations/f.java`）。
-- 送出系ドメイン（`domain/connect/guidancesync`・`destinationsync`・`domain/poisync`）に**クラウド POST は皆無**（`@PUT/@POST/conn.post/HttpClient/retrofit` のヒット無し）。RHMI/pcmservices/genx スタック全体でも唯一の HTTP ヒットは AmazonMusic のアルバムアート取得のみ。
-
-### 13.3 確定結論
-**順序つき多拠点ルートの「車に送信」は、CARIAD GenX の近接リンク（BLE / IAP2(USB) / WiFi・暗号ペアリング）越しに RHMI でPCMへ直接プッシュされる。クラウドを経由しない。** したがって:
-
-- **クラウド（PPA connect API）だけで、経由地つきの順序ルートを車に送ることは不可能。** connect API で遠隔投入できるのは**単一目的地（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）**までで、経由地列・ルート形状を運ぶコマンドもトランスポートもクラウド側に存在しない（`GUIDANCE_START` はこの個体の capability に無く不可）。
-- 「車に送信ボタン」相当をクラウド遠隔で再現するには、暗号化 GenX/BLE ローカルプロトコルと車ペアリングの解析が必要で、クラウドMCPサーバの射程外。
-- 実用上の現実解: MCP で **`ROUTE_CALCULATE`（計算）＋ 最終目的地を `DESTINATIONS_EDIT` で遠隔投入**し、経路・経由地の案内は車側に委ねる。
+### 13.4 現時点で確定して言えること
+- クラウド遠隔で**確実に投入できるのは単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`、ライブ検証済・§12）。
+- **多拠点の順序ルートがクラウド遠隔で送れるか否かは未確定**（上記テスト待ち）。MCP 実装は当面この単一目的地投入＋`ROUTE_CALCULATE` 計算を前提にしつつ、多拠点可否は実機検証で確定する。
 
 > 検証スクリプト: `scratchpad/snapshot.py`（計測値の読み取り専用スナップショット・差分観測用。VINは出力でマスク）。
 

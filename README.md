@@ -18,10 +18,10 @@ flowchart LR
 
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
-> ### 重要な結論: 多拠点（経由地つき）ルートはクラウドでは車に送れない
-> 実地観測＋APKディスアセンブルで確定（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13）。アプリの「車に送信」で**経由地つきの順序ルート**が車に出るのは、クラウドAPIではなく **CARIAD GenX の近接リンク（BLE / USB(IAP2) / WiFi・暗号ペアリング）越しに RHMI でPCM（ヘッドユニット）へ直接プッシュ**しているため（`genx.TransportType = {BLE, IAP2, WiFi}` ＝近接のみ、クラウド値なし）。多拠点ルートを送っても `GET …?mf=DESTINATIONS` の `snapshotId` は不変で、クラウド計測には一切現れない。
+> ### 注意: 多拠点（経由地つき）ルートの送信経路は未確定
+> アプリの「車に送信」で**経由地つき順序ルート**が車に出る仕組みは、現時点では**未決定**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13）。確認済みなのは、(1) 多拠点送信後も `GET …?mf=DESTINATIONS` の `snapshotId` は不変で**目的地メモリには保存されない**こと、(2) CARIAD GenX の近接リンク（BLE/USB/WiFi・暗号ペアリング、`TransportType={BLE,IAP2,WiFi}`）が実在すること。ただしこの観測は**クラウド経路か近接ローカル経路かを区別できない**（アクティブ案内はどちらでも目的地メモリに載らないため）。遠隔・未ペアリング端末での可否は実機テスト待ち。
 >
-> **帰結**: クラウド（PPA connect API）だけで車に遠隔投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）まで。経由地列・ルート形状を運ぶコマンドもトランスポートもクラウド側に存在しない（`GUIDANCE_START` はこの Taycan の capability に無く不可）。本MCPの現実解は「`ROUTE_CALCULATE` で計算 ＋ 最終目的地を遠隔投入し、経路案内は車側に委ねる」。
+> **確定しているのは**: クラウド遠隔で確実に投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）まで。多拠点順序ルートのクラウド遠隔可否は未確定。
 
 ## ゴールと現状
 
@@ -36,7 +36,7 @@ flowchart LR
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
-- **送信経路を確定**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。`GUIDANCE_START` はこの個体で capability 無く不可。**多拠点ルートはクラウド不可で、CARIAD GenX 近接リンク（BLE/USB/WiFi）経由と判明**（上記「重要な結論」）。
+- **送信経路の切り分け**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。**多拠点（経由地つき）順序ルートの送信経路はクラウド/近接ローカルのどちらか未確定**（上記「注意」・要実機検証）。`GUIDANCE_START` の対応可否も未確定（424試行はペイロード/前提不足の可能性）。
 
 **次**: 単一目的地の遠隔投入（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）を前提に、`ROUTE_CALCULATE` 計算と組み合わせた MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
 
