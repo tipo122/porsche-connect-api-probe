@@ -161,7 +161,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
   - できる: `currentChargeInSoC`（出発SoC。車のライブ BATTERY_LEVEL を入れられる）, `minChargeAtDestinationInSoC`, `minChargeAtChargingStopsInSoC`, `chargingStopsStrategy`(String), `avoid`[], `traffic`, `departAt`/`arriveAt`, `preferredMSPs`/`preferredPlugAndChargeProviders`, `alternativeRoutePaths`, `additionalWaypoints`(§5 の Waypoint), `chargingDestination`, `vehicleHasPlugAdapter`。
   - **できない**: 希望速度・希望消費率の指定（該当フィールドが存在しない）。消費/速度は結果として返るのみ。
 
-## 11. 車への送信/設定コマンド（逆コンパイルで特定・未ライブ検証）
+## 11. 車への送信/設定コマンド（逆コンパイルで特定。ライブ検証は §12 参照）
 
 ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
 
@@ -174,6 +174,54 @@ ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある�
 - **`GUIDANCE_SETTINGS_EDIT`**: payload = `{spin, avoidedChargingStations, avoidedChargingPointOperators, preferredChargingPointOperators}`（充電事業者の回避/優先の既定設定）。
 - **単位（Imperial/Metric）**：`METRIC/IMPERIAL/MPH/KMH/CELSIUS/FAHRENHEIT` はアプリ/車の**表示設定**側で、ROUTE_CALCULATE 応答の数値は常に SI（m, kWh, 秒, ℃）。表示変換はクライアント側で行う。
 - **制約**：送信で指定できるのは目的地・経由地（充電park固定）・回避/充電の各制約まで。外部で計算した任意の消費量・充電時間を車に強制する口は無い（充電量/時間は車/プランナーが計算）。
+
+## 12. 送信コマンドのライブ検証と「車に送信」ボタンの解読（2026-12-07）
+
+実際に `…/commands` へ投げて応答を確認し、残りは逆コンパイルで確定した。**本物の車への書き込み**なので送信は要・明示承認。
+
+### 12.1 `GUIDANCE_START`（遠隔での案内強制開始）は通らない
+- 構造的に妥当な payload（保存済み Home をそのまま流用）でも **HTTP 424 / `errorCode 44H03`**。
+- 車を起こしてオンライン化（connected=true, 電池 66%）しても同じ 424。`evRouteOptions.tripPlaner` を off にした素の構成でも同じ。
+- → 400（構造エラー）ではないので封筒・payload 構造は受理されている。コマンドレベルの依存失敗で、**遠隔での案内強制開始はこの車/APIでは不可**。
+
+### 12.2 `DESTINATIONS_EDIT`（目的地メモリに追加／＝アプリの「保存・送信」の実体）
+実装 `domain/connect/destinationmemory/l.d()` が組むのは `DestinationEditCommand(DestinationEditCommandPayload(destinationEntry, snapshotId))`。
+
+```
+POST /connect/v1/vehicles/{VIN}/commands
+{"key":"DESTINATIONS_EDIT","payload":{"spin":null,"destinationEntry":{…DestinationEntry…},"snapshotId":"<現在値>"}}
+```
+
+- `snapshotId` は `GET …?mf=DESTINATIONS` の `measurements[0].value.snapshotId`（楽観ロック用トークン）。
+- `DestinationEntry` = `{uuid?(任意), destination, attributes, createTime, lastModifiedTime, lastUsedTime, googleReference?, vwPoiReference?}`。`destination` = `{entryType?, tokens, metaTokens, locationTokens.geoLocation[].location{latitude,longitude,altitude}, entryFlags?, isFromOnlineSearch(必須), chargingStationInformation?}`。
+- **最大の落とし穴＝`uuid`**:
+  - ランダム uuid を入れる → 「存在しない項目の編集」と解釈され、**HTTP 201 `PERFORMED` を返すが実体は無言の no-op**（応答 `data.snapshotId:""`、一覧に反映されず snapshot も不変）。
+  - **新規は `uuid` を省く** → 応答 `data` に `createdUUID` と**新しい `snapshotId`** が返り、確実に追加される。**ライブ確認済み**（"MCP ROUTE TEST"(Las Vegas) を追加、6→7件）。
+- `DESTINATIONS_EDIT` は車のPCMが適用するが、追加自体はクラウドの目的地メモリに入る（車はこれを同期して受信）。
+
+### 12.3 POIカードの「Send to vehicle」= poi-sync サービス + 同期トリガーの2段
+`places/map/poisync/l0.java`（成功トースト `explore_poiCardSendToVehicleMessage…` を出す本体）は `/commands` ではなく専用の **poi-sync サービス**（`de.porsche.app.api.poisync.*`）を使う:
+1. POI/ルートを poi-sync クラウドへアップロード。`Provider`={OFFROAD, GOOGLE, **PCS**, **POIM**, AMAP_*}。`common` に `Waypoint(chargingStationInfo)` と `stopoverMinSoC`/`destinationMinSoC` があり、**充電ストップとSoC条件付きのルートを丸ごと送れる**。
+2. その後 `CS_DESTINATION_SYNC`（空ペイロード）を `/commands` に投げ、車のPCMに「取りに来い」と促す。実装 `domain/connect/destinationsync/f.java`、`DEBUG_DISABLE_DESTINATION_SYNC` トグルで抑止可能。
+- `CS_DESTINATION_SYNC` を**単発で投げると HTTP 400 `errorCode 10_01`**。これは前段のアップロードが無い（同期する対象が無い）ため。封筒の問題ではない。汎用発行器 `domain/connect/vehicledata/service/q.a(vin, CommandType, OnForeground)` 経由で、payload は `EmptyPayload{spin?}`。
+
+### 12.4 `DESTINATIONS_DELETE`（削除。逆コンパイルで確定・未ライブ）
+実装 `l.java` は `DestinationDeleteCommand(DestinationDeleteCommandPayload(uuid, snapshotId))`。
+
+```
+POST /connect/v1/vehicles/{VIN}/commands
+{"key":"DESTINATIONS_DELETE","payload":{"spin":null,"uuid":"<削除する項目のuuid>","snapshotId":"<現在値>"}}
+```
+
+- payload フィールド順 = `{spin(任意/null可), uuid(必須), snapshotId(必須)}`（`DestinationDeleteCommandPayload$$serializer`: `j("spin",true) / j("uuid",false) / j("snapshotId",false)`、childSerializers=`{nullable SpinHash, String, String}`）。
+- `uuid` は削除対象エントリの uuid（`GET …?mf=DESTINATIONS` の各 `destinationEntries[].uuid`）。`snapshotId` は現在値。
+
+### 12.5 コマンド本体POSTの封筒（`service/vehicle/network/u.b`）
+- `POST /v1/vehicles/{vin}/commands`。コマンドオブジェクト `e` が `null` → **本体なし（`NullBody`）**、非 null → `{"key":…,"payload":{…}}` を多態直列化。
+- 単位（Imperial/Metric）は §11 のとおり表示設定側。応答数値は常に SI。
+
+### 12.6 検証後の残置物
+- テストで追加した目的地が 2件メモリに残存: `MCP TEST`(Las Vegas, 以前) と `MCP ROUTE TEST`(Las Vegas, 今回)。不要なら §12.4 の `DESTINATIONS_DELETE` で各 uuid を指定して削除する。
 
 ## 検証用スクリプト（このリポジトリ）
 
