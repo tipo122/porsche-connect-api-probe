@@ -161,16 +161,16 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
   - できる: `currentChargeInSoC`（出発SoC。車のライブ BATTERY_LEVEL を入れられる）, `minChargeAtDestinationInSoC`, `minChargeAtChargingStopsInSoC`, `chargingStopsStrategy`(String), `avoid`[], `traffic`, `departAt`/`arriveAt`, `preferredMSPs`/`preferredPlugAndChargeProviders`, `alternativeRoutePaths`, `additionalWaypoints`(§5 の Waypoint), `chargingDestination`, `vehicleHasPlugAdapter`。
   - **できない**: 希望速度・希望消費率の指定（該当フィールドが存在しない）。消費/速度は結果として返るのみ。
 
-## 11. 車への送信/設定コマンド（逆コンパイルで特定。ライブ検証は §12、多拠点ルートの最終結論は §13 参照）
+## 11. 車への送信/設定コマンド（ライブ試行は §12、アプリの多拠点送信は §13）
 
 ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
 
-> ⚠️ 下記 `GUIDANCE_START` について: §12.1 のライブ試行は 424 で通らなかったが、ペイロード/前提不足の可能性があり**対応可否は未確定**。経由地つき多拠点ルートの「車に送信」がクラウド経路かローカル(CARIAD GenX)経路かは**未決定**（**§13** 参照・要実機検証）。
+> Porsche Charging Planner の多拠点送信には `GUIDANCE_START` を呼ぶ経路がある（§13）。§12.1 の直接試行では HTTP 424 が返った。純正アプリの要求と同等の入力で API クライアントから送信できるか、PCM に経由地が反映されるかは未確認。
 
-- **`GUIDANCE_START`**（案内開始＝ルートを車に送る）: payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
+- **`GUIDANCE_START`**（ルート案内を要求）。payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
   - `routeOptions` = `{avoidTollRoads, avoidVignette, avoidMotorways, avoidFerries, avoidCarTrains, avoidSeasonallyLimited, preferHighPass, avoidHovLanes}`。
   - `evRouteOptions` = `{tripPlaner(bool), minChargeAtDestination, minChargeAtChargingStops, preferBrandChargingServices, preferPlugAndCharge, preferSelectedPartner, allowChargingPlugAdapter}`。
-  - `guidanceDestinations[]` は目的地＋経由地。`Waypoint{waypoint:Point, chargingParkID, waypointType, pauseTimeInSeconds}` で**特定の充電park（UUID）を固定**できる（§6 の UUID が噛み合う）。`tripPlaner` を off にして経由地を完全指定すれば停車地点を固定可能。
+  - `guidanceDestinations[]` は順序付きの `GuidanceDestination`。地点データに加え、該当する場合は `vwPoiReference` や充電スポット情報を含む（§13.1）。
 - **`DESTINATIONS_EDIT`**（目的地メモリ編集／送る）: payload `DestinationEditCommandPayload` = `{spin, destinationEntry, snapshotId}`。削除は `DestinationDeleteCommandPayload{spin, …}`。
   - 保存目的地は `GET …?mf=DESTINATIONS` で取得でき、`Home` 属性のエントリから自宅座標を解決できる（§オーケストレーション実験で使用）。
 - **`GUIDANCE_SETTINGS_EDIT`**: payload = `{spin, avoidedChargingStations, avoidedChargingPointOperators, preferredChargingPointOperators}`（充電事業者の回避/優先の既定設定）。
@@ -181,12 +181,12 @@ ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある�
 
 実際に `…/commands` へ投げて応答を確認し、残りは逆コンパイルで確定した。**本物の車への書き込み**なので送信は要・明示承認。
 
-### 12.1 `GUIDANCE_START`（遠隔での案内強制開始）は通らない
-- 構造的に妥当な payload（保存済み Home をそのまま流用）でも **HTTP 424 / `errorCode 44H03`**。
-- 車を起こしてオンライン化（connected=true, 電池 66%）しても同じ 424。`evRouteOptions.tripPlaner` を off にした素の構成でも同じ。
-- → 400（構造エラー）ではないので封筒・payload 構造は受理されている。コマンドレベルの依存失敗で、**遠隔での案内強制開始はこの車/APIでは不可**。
+### 12.1 `GUIDANCE_START` の直接試行
 
-### 12.2 `DESTINATIONS_EDIT`（目的地メモリに追加／＝アプリの「保存・送信」の実体）
+- 保存済み Home を流用した payload では **HTTP 424 / `errorCode 44H03`**。車がオンラインの状態と `tripPlaner` をオフにした構成でも同じ応答だった。
+- この応答の原因は未特定。車両 capability 一覧に `GUIDANCE_START` が無くても、純正アプリの多拠点送信ハンドラは目的地同期の状態で分岐する（§13.1）。
+
+### 12.2 `DESTINATIONS_EDIT`（単一の目的地メモリ項目の追加・編集）
 実装 `domain/connect/destinationmemory/l.d()` が組むのは `DestinationEditCommand(DestinationEditCommandPayload(destinationEntry, snapshotId))`。
 
 ```
@@ -199,13 +199,12 @@ POST /connect/v1/vehicles/{VIN}/commands
 - **最大の落とし穴＝`uuid`**:
   - ランダム uuid を入れる → 「存在しない項目の編集」と解釈され、**HTTP 201 `PERFORMED` を返すが実体は無言の no-op**（応答 `data.snapshotId:""`、一覧に反映されず snapshot も不変）。
   - **新規は `uuid` を省く** → 応答 `data` に `createdUUID` と**新しい `snapshotId`** が返り、確実に追加される。**ライブ確認済み**（"MCP ROUTE TEST"(Las Vegas) を追加、6→7件）。
-- `DESTINATIONS_EDIT` は車のPCMが適用するが、追加自体はクラウドの目的地メモリに入る（車はこれを同期して受信）。
+- `DESTINATIONS_EDIT` 後にクラウド側の目的地メモリに追加されたことを、`DESTINATIONS` の再読み取りで確認した。
 
-### 12.3 POIカードの「Send to vehicle」= poi-sync サービス + 同期トリガーの2段
-`places/map/poisync/l0.java`（成功トースト `explore_poiCardSendToVehicleMessage…` を出す本体）は `/commands` ではなく専用の **poi-sync サービス**（`de.porsche.app.api.poisync.*`）を使う:
-1. POI/ルートを poi-sync クラウドへアップロード。`Provider`={OFFROAD, GOOGLE, **PCS**, **POIM**, AMAP_*}。`common` に `Waypoint(chargingStationInfo)` と `stopoverMinSoC`/`destinationMinSoC` があり、**充電ストップとSoC条件付きのルートを丸ごと送れる**。
-2. その後 `CS_DESTINATION_SYNC`（空ペイロード）を `/commands` に投げ、車のPCMに「取りに来い」と促す。実装 `domain/connect/destinationsync/f.java`、`DEBUG_DISABLE_DESTINATION_SYNC` トグルで抑止可能。
-- `CS_DESTINATION_SYNC` を**単発で投げると HTTP 400 `errorCode 10_01`**。これは前段のアップロードが無い（同期する対象が無い）ため。封筒の問題ではない。汎用発行器 `domain/connect/vehicledata/service/q.a(vin, CommandType, OnForeground)` 経由で、payload は `EmptyPayload{spin?}`。
+### 12.3 POI カードの「Send to vehicle」
+
+- POI カードの送信ボタンは `places/map/poisync/u.java` と `s.java` を通じて、単一の POI を送信イベントへ渡す。Porsche Charging Planner の多拠点ルート送信は §13 のハンドラを通る。
+- `CS_DESTINATION_SYNC` は目的地同期用の車両コマンド。単独で呼んだ試行は HTTP 400 / `errorCode 10_01` だった。エラーの原因と、POI カード操作での実際の呼び出し順序は未確認。
 
 ### 12.4 `DESTINATIONS_DELETE`（削除。逆コンパイルで確定・未ライブ）
 実装 `l.java` は `DestinationDeleteCommand(DestinationDeleteCommandPayload(uuid, snapshotId))`。
@@ -225,69 +224,39 @@ POST /connect/v1/vehicles/{VIN}/commands
 ### 12.6 検証後の残置物
 - テストで追加した目的地が 2件メモリに残存: `MCP TEST`(Las Vegas, 以前) と `MCP ROUTE TEST`(Las Vegas, 今回)。不要なら §12.4 の `DESTINATIONS_DELETE` で各 uuid を指定して削除する。
 
-## 13. 多拠点ルートの「車に送信」の経路 — アプリはクラウド非経由と実機確認（ローカル送信そのものは直接未観測、2026-12-07）
+## 13. 多拠点ルートの「車に送信」（APK解析と通信観測）
 
-> 本節は当初「クラウド不可・CARIAD GenX ローカルで確定」と記述 → 根拠不十分として一度中立化 → その後 **13.3 のテスト#2（アプリ実通信の採取）を Android エミュレータで実施**し、**アプリの「車に送信」はPorscheクラウドへ一切通信しない**ことを実機トラフィックで確認した。
-> 直接確認できたのは「**クラウドに送っていない**」事実であり、ローカル送信（GenX/BLE）そのものは実車・BLEの無いエミュレータでは直接観測していない。
+Android 版 My Porsche v21.26.48 の Porsche Charging Planner では、多拠点ルートの「車に送信」を押した直後に Porsche API と照合済みの接続でデータが送受信された。アプリは送信完了を表示した。以前の「アプリの送信はクラウド非経由」という記述は撤回する。
 
-### 13.1 確定している事実
-- **(a) 実地観測**: 順序つき多拠点ルートを実車に送信し、送信前後＋7.5分後の計測値を比較（読み取りのみ）。`DESTINATIONS` は **snapshotId 不変**（`28d8d192…` 固定）・エントリ増減/順序変更ゼロ（差分は Google 参照 `expirationTime` の揺れのみ）、`DEPARTURES`/`GPS_LOCATION` も内容同一。→ **多拠点ルートは目的地メモリ(`DESTINATIONS`)には保存されない。**
-- **(b) 静的解析**: CARIAD GenX の近接リンクが実在する。TCPプランナのルート画面 `.../turbochargingplanner/route/view/f.java` が GenX BLE スタック（`BluetoothClient`/`ChannelConfig`/`EdDSASigning`/`keyexchange.*`/`RhmiService`）を取り込み、実コードに **BLE GATT 書き込み**と `sendData(): … to '<VIN>'`（生バイト送出）が存在。`TransportType={BLE,IAP2,WiFi}`（近接のみ）、`Antenna={INNER,OUTER}`。目的地は RHMI アプリ `MyDestinationsPorsche.rhmiapp` でPCMに供給（`MyDestinationsProvider.getDestinations()` を公開し車が読む）。
-- **(c) 静的解析（弱い否定）**: 送出系ドメイン（guidancesync/destinationsync/poisync）の**限定的な**検索ではクラウドPOSTが見つからなかった。
+### 13.1 APK で確認した送信経路
 
-### 13.1b 実機アプリ通信の採取（2026-12-07、実施済み・決定的）
+1. ルートカードの `sendRoute` は `domain/newsletters/ui/j.java` で割り当てられる。確認ダイアログから送る場合も、`onSendRouteConfirmAction` から同じ送信処理に合流する（`androidx/compose/foundation/text/selection/t1` の Smali）。
+2. `chargepointphotoupload/viewmodel/d.g()` は POI 同期の状態が `Supported` の場合に `poisync.source.guidancesync.h.d()` を呼ぶ。同期不可の場合は送信処理に進まず、API 失敗時は失敗結果を画面側へ返す。調べたハンドラに BLE・Wi-Fi・IAP2 への切り替え分岐は見つかっていない。
+3. 同期対象は Porsche Connect 対応車を `CS_DESTINATION_SYNC` の状態で絞って作る（`domain/connect/destinationsync/j.java` および `domain/connect/departures/service/t.java`）。`guidancesync.h.a()` はリスト先頭の車両 VIN を用いる。保存済み capability では 2025 Taycan 4S Cross Turismo の `CS_DESTINATION_SYNC` は有効。`GUIDANCE_START` 自体の capability を確認する処理は、この送信分岐には見つかっていない。
+4. `guidancesync.h.d()` は計算済みの地点列の先頭（出発地）を外し、残りを順序どおり `guidanceDestinations[]` に変換する。充電スポット情報や参照 ID、経路・EV 設定も該当する場合に含まれる。アプリは `GuidanceStartCommand` を生成し、共通の車両コマンド送信処理で `POST /app/connect/v1/vehicles/{VIN}/commands` に渡す（`domain/connect/guidancesync/i.c()` → `service/vehicle/core/i` → `service/vehicle/network/u.b()`）。
 
-**環境**: Android エミュレータ（API 34 / arm64 / Google APIs）、`com.porsche.one` v21.26.48、実アカウントでログイン。frida 16.7.19 で TLS ピンニング無効化（okhttp `CertificatePinner`/`TrustManager` ＋ ランタイム CA 注入）、mitmproxy で全 HTTPS を復号・記録。全 TCP 接続を proxy にリダイレクト。
+以前に近接送信の根拠とした `turbochargingplanner/route/view/f.java` は合成クラスで、送信ボタンと GenX・RHMI のコールバックは別の分岐にある。RHMI の `My Destinations` にお気に入り地点を渡す処理は `poisync/coordinator/l.java` に存在する。
 
-**キャプチャ健全性の検証（重要）**:
-- **本丸 `api.ppa.porsche.com/app/connect/v1/*`（コマンド/ルート/目的地が通る API）は 0 失敗で復号**（`vehicles`, `vehicles/{VIN}`, `mobile/clientId`, `vehicles/{VIN}/pictures`=200、`push/v1/subscriptions`=204）。ユーザの車両データ更新操作で**リアルタイム復号を実証**。
-- 他に `api.emea.gravity.porsche.com`, `api.profile.porsche.com`, `api.track-your-dream.porsche.com`, `api.eu.charging.porsche-mobility.com` 等も復号成功。
-- 復号できないPorscheホストもある（`checks.ppa.porsche.com`〔接続チェック〕, `identity.porsche.com`〔認証〕, `assets.identity.porsche.com`, `api.aftersales.porsche.com` は別の厳格ピンニングでハンドシェイク失敗）が、**これらはルート/コマンドの送信先ではない**。かつ**ピン済みホストでも接続すれば `server connect` の痕跡が残る**。
+### 13.2 ボタン操作と通信の時刻照合（2026-12-07）
 
-**観測結果（「車に送信」ボタン）**:
-| 操作 | 成功バナー | Porscheクラウドへの通信 | *.porsche.* への接続（ピン済み含む） |
-|---|---|---|---|
-| 多拠点（順序つき）ルート送信 | `route has been sent` | **ゼロ** | **ゼロ** |
-| 単一目的地 送信 | `the destination was sent` | **ゼロ** | **ゼロ** |
+Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケットキャプチャを使用した。Wi-Fi を一時的にオフにして、記録対象のインターフェースで試験パケットの送受信が記録されることを確認した。ユーザーが押した最後のボタンは Porsche Charging Planner の「車に送信」。
 
-- 2種のバナーが異なる＝内部処理は別だが、**どちらもクラウド非経由**。
-- 単一目的地は初回 `Try again`（失敗）→ 再試行で成功。いずれも**ネットワーク通信ゼロ** → 成否は**ローカル状態依存**（クラウド到達性は常に正常だったのに失敗した＝クラウド経路ではない）。
-- 送信の瞬間、復号可能な `api.ppa.porsche.com` にも、復号不可のピン済みPorscheホストにも、**どこにも接続していない**（痕跡ゼロ）。
+| 時刻（PST） | 観測 |
+|---|---|
+| 10:33:18.577 | 同じ TCP 接続で、送信操作前の最後のデータを観測 |
+| 10:33:34.431 | 「車に送信」のタップを離した時刻 |
+| 10:33:34.438 | 既存の TLS 接続で 8,098 バイト送信 |
+| 10:33:34.855 | サーバーから 480 バイト受信 |
 
-**ルートプランニング（経路計算）の経路**:
-- 充電ストップ付き経路計算は **Google `geomobileservices-pa.googleapis.com`**（Google Maps EV ルーティング）で実行。目的地候補/詳細は Google Places（`maps.googleapis.com`）。**プランニング中もPorscheクラウドへのアクセスは皆無**。
-- Google ルーティングは Google 一次ピンニングで本文復号は不可だが、**接続試行は `server connect`＋`handshake failed` として確実に捕捉**＝「アプリがクラウドを叩けば必ず痕跡が残る」ことの対照実証。
+接続先の IP は、先行キャプチャの TLS ハンドシェイクで `api.ppa.porsche.com` と照合済み。今回の送信では既存接続を再利用していた。アプリには **“The route has been sent to the vehicle.”** と表示された。TLS の HTTP パス・コマンド名・本文・応答ステータスは未観測。パケットキャプチャには他の通信も含まれるため、リポジトリには観測時刻とバイト数だけを記録する。
 
-**結論（この採取から言えること）**: アプリの「車に送信」は**単一・多拠点ともPorscheクラウドへ一切通信しない**。クラウドの案内コマンド（`GUIDANCE_START` 等）で送っている可能性は**実機トラフィックで否定**された。13.1(a) の「送信後 `DESTINATIONS` 不変」も、「クラウドの別領域に保存」ではなく「**そもそもクラウドに触れていない**」で説明される。
+先行試行には、キャプチャ対象外の Wi-Fi 経路を使用していたものと、プロキシで送信に対応する要求を特定できなかったものがある。新規接続が記録されない場合も、既存接続上の通信はあり得る。先行試行では Google ルーティングのホストへの接続も観測した。経路計算と車両への送信は別々に検証する。
 
-**留保**:
-- ローカル送信（GenX/BLE/IAP2）そのものは実車・BLEの無いエミュレータでは**直接観測していない**。直接確認できたのは「クラウド非経由」の事実のみ。
-- QUIC/UDP(443) は proxy で捕捉されないが、アプリの観測された通信（Google ルーティング含む）はすべて **TCP** であり、Send だけ QUIC で抜ける可能性は極めて低い。
-- 単一アプリバージョン・単一環境での結果。
+### 13.3 実車反映と直接 API 呼び出しの検証範囲
 
-### 13.2 まだ断定できない点（13.1b 実施後に残るもの）
-
-> 13.1b の実機採取により、当初ここに挙げていた「observation が local/cloud を区別できない」「GUIDANCE_START 等のクラウド送信の可能性」は**解消**した（アプリはクラウド非経由と確認）。以下は 13.1b 実施後も残る、本当に未確定な点のみ。
-
-- **ローカル送信そのものの直接観測はできていない。** エミュレータに実車・BLE が無いため、GenX のどのトランスポート（BLE / IAP2 / WiFi）で、どの形式で送出されるかは未確認。静的解析（13.1(b)）で BLE GATT 書き込み・`sendData()` の存在は確認済みだが、実送出の採取は未実施。
-- **QUIC/UDP の完全排除はしていない**（ただし観測された通信は全て TCP であり可能性は極めて低い、13.1b 留保参照）。
-- **単一アプリバージョン・単一環境**での結果であり、他バージョン/地域での一般化は未検証。
-- （参考）**以前の `GUIDANCE_START` 424 判定**: アプリがそもそもこの経路を使っていないことが分かったため、MCP での可否は別途ペイロードを揃えた直接検証が必要（13.3-3）。
-
-### 13.3 決着させる実機テスト
-1. **未ペアリング端末・遠隔送信**（未実施）: 車と Bluetooth 未接続・車から離れた場所で、同一 Porsche ID の別端末（車に QR ペア未実施が理想）から多拠点ルートを送信 → 車で再現されるか。13.1b でアプリはクラウド非経由と判明したため、**遠隔・未接続では送れない（ローカル接続が必要）という予測の確認テスト**になる。再現されれば予測を覆す重要反証。
-2. ~~**アプリ実通信の採取**~~ → **実施済み（13.1b）**: アプリの「車に送信」はPorscheクラウドへ通信せず、プランニングは Google ルーティング経由と確認。
-3. **`GUIDANCE_START` を正ペイロードで再試行**（未実施・実送信・要・明示承認）: アプリは使っていないが、クラウド API として多拠点案内投入が可能かは別問題として残る。
-4. **ローカル送出の直接採取**（未実施・高難度）: 実車近接で BLE/IAP2 のトラフィックを採取し、GenX 送出フォーマットを特定。
-
-### 13.4 現時点で確定して言えること
-- **アプリの「車に送信」（単一・多拠点とも）はPorscheクラウドを一切使わない**（13.1b 実機確認）。＝ クラウド MCP はアプリと同じ「Send to car」を再現できない。
-- **ルートプランニング（充電最適化含む）は Google ルーティング**（`geomobileservices-pa.googleapis.com`）で行われ、Porscheクラウドではない。
-- 一方、**クラウド遠隔で確実に投入できるのは単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`、ライブ検証済・§12）。これはアプリの Send ボタンとは**別経路**で存在する。
-- **多拠点の順序ルートにはクラウド遠隔の等価経路が見つかっていない**（アプリはローカル送信、クラウド API では未発見）。MCP 実装は当面、単一目的地のクラウド投入＋`ROUTE_CALCULATE` 計算を前提とし、多拠点のクラウド送信可否は 13.3-3 の直接検証に委ねる。
-
-> 検証スクリプト: `scratchpad/snapshot.py`（計測値の読み取り専用スナップショット・差分観測用。VINは出力でマスク）。
-> 13.1b の採取環境・手順はセッションのスクラッチパッドに保存（エミュレータ＋frida 16.7.19 unpinning＋mitmproxy。`flows.mitm` 等）。恒久保存が必要なら別途リポジトリに手順を起こす。
+- 過去の読み取り比較では、アプリ送信前後および再確認時に `DESTINATIONS` の snapshotId とエントリに追加・削除・順序変更が見られなかった。この観測で分かるのは、公開計測値に多拠点ルートが現れなかったこと。
+- 今回の完了表示はアプリ側の観測。PCM で最終目的地と経由地が同じ順序で表示されたかは未確認。
+- `GUIDANCE_START` は APK で確認した送信経路。今回の暗号化通信に含まれたコマンド名を直接確認したものではない。API クライアントから過去の payload を送った試行は 424（§12.1）。純正アプリと同等の入力に対する API の結果は未確認。
 
 ## 検証用スクリプト（このリポジトリ）
 

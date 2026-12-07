@@ -18,11 +18,10 @@ flowchart LR
 
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
-> ### 注意: アプリの「車に送信」はクラウド非経由（実機確認）／多拠点のクラウド遠隔経路は未発見
-> アプリの「車に送信」は、**単一目的地・多拠点（経由地つき順序ルート）とも Porsche クラウドを一切使わない**ことを、Android エミュレータ＋frida TLSピン無効化＋mitmproxy の実機トラフィック採取で確認した（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13.1b）。本丸 API `api.ppa.porsche.com` は復号できており（＝クラウドを叩けば必ず見える）、送信時はどの Porsche ホストにも接続していない。ルートの経路計算自体は **Google ルーティング**（`geomobileservices-pa.googleapis.com`）。
-> ただし**ローカル送信（CARIAD GenX：BLE/IAP2/WiFi）そのものは実車・BLE の無いエミュレータでは直接観測していない**。直接確認できたのは「クラウドに送っていない」事実。
+> ### 多拠点ルート送信の検証状況
+> Android 版 My Porsche v21.26.48 の Porsche Charging Planner で「車に送信」を押すと、直後に Porsche API と照合済みの接続でデータの送受信が発生し、アプリに送信完了が表示された。APK の Smali では、目的地同期が利用可能な場合に順序付きの地点列を `GUIDANCE_START` として送る処理を確認した（[解析と実測](docs/FINDINGS.md#13-多拠点ルートの車に送信apk解析と通信観測)）。
 >
-> **確定しているのは**: クラウド遠隔で確実に投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`、アプリの Send とは別経路）まで。**多拠点順序ルートにはクラウド遠隔の等価経路が見つかっていない**。
+> この試行で送られた HTTP コマンド名と、同じ経由地が同じ順序で実車の PCM に届いたかは未確認。
 
 ## ゴールと現状
 
@@ -37,9 +36,9 @@ flowchart LR
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
-- **送信経路の切り分け**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。**実機トラフィック採取（§13.1b）で、アプリの「車に送信」は単一・多拠点ともクラウド非経由と確認**（プランニングは Google ルーティング）。多拠点のクラウド遠隔等価経路は未発見。`GUIDANCE_START` の対応可否は別途要検証。
+- **送信経路の切り分け**（[FINDINGS §12–13](docs/FINDINGS.md)）。`DESTINATIONS_EDIT` は単一の目的地メモリ項目の追加・削除を検証済み。多拠点ルートは純正アプリのクラウド通信を観測済みで、`GUIDANCE_START` の直接呼び出しと PCM への反映は別途検証が必要。
 
-**次**: 単一目的地の遠隔投入（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）を前提に、`ROUTE_CALCULATE` 計算と組み合わせた MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
+**次**。PCM で経由地の順序を照合し、単一目的地の登録と `ROUTE_CALCULATE` の計算を足場に MCP サーバの実装を進める。詳細は [DESIGN](docs/DESIGN.md)。
 
 ## 要点（API）
 
