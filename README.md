@@ -18,6 +18,11 @@ flowchart LR
 
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
+> ### 重要な結論: 多拠点（経由地つき）ルートはクラウドでは車に送れない
+> 実地観測＋APKディスアセンブルで確定（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13）。アプリの「車に送信」で**経由地つきの順序ルート**が車に出るのは、クラウドAPIではなく **CARIAD GenX の近接リンク（BLE / USB(IAP2) / WiFi・暗号ペアリング）越しに RHMI でPCM（ヘッドユニット）へ直接プッシュ**しているため（`genx.TransportType = {BLE, IAP2, WiFi}` ＝近接のみ、クラウド値なし）。多拠点ルートを送っても `GET …?mf=DESTINATIONS` の `snapshotId` は不変で、クラウド計測には一切現れない。
+>
+> **帰結**: クラウド（PPA connect API）だけで車に遠隔投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）まで。経由地列・ルート形状を運ぶコマンドもトランスポートもクラウド側に存在しない（`GUIDANCE_START` はこの Taycan の capability に無く不可）。本MCPの現実解は「`ROUTE_CALCULATE` で計算 ＋ 最終目的地を遠隔投入し、経路案内は車側に委ねる」。
+
 ## ゴールと現状
 
 **ゴール**: 会話 → ルート/充電プラン作成 → Porsche ナビへ送信（MCP on Cloud Run）。
@@ -31,7 +36,9 @@ flowchart LR
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
-**次**: `GUIDANCE_START`/`DESTINATIONS_EDIT` の実送信検証 → MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
+- **送信経路を確定**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。`GUIDANCE_START` はこの個体で capability 無く不可。**多拠点ルートはクラウド不可で、CARIAD GenX 近接リンク（BLE/USB/WiFi）経由と判明**（上記「重要な結論」）。
+
+**次**: 単一目的地の遠隔投入（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）を前提に、`ROUTE_CALCULATE` 計算と組み合わせた MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
 
 ## 要点（API）
 
