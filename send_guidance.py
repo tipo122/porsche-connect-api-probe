@@ -136,6 +136,11 @@ async def main() -> None:
     ap.add_argument("--start", help="lat,lng of start（既定: 車の現在地。ROUTE_CALCULATE 用）")
     ap.add_argument("--with-route-calc", action="store_true",
                     help="先に ROUTE_CALCULATE も行う（純正アプリと同順）")
+    ap.add_argument("--from-guidance-json",
+                    help="GUIDANCE_START ペイロード(JSON)をファイルからそのまま読んで送る"
+                         "（--dest から組み立てる代わり）")
+    ap.add_argument("--soc", type=int,
+                    help="ROUTE_CALCULATE の currentChargeInSoC を明示指定（既定: 車両の BATTERY_LEVEL）")
     ap.add_argument("--send", action="store_true", help="実際に送信する（実車への書き込み）")
     ap.add_argument("--show-location", action="store_true")
     ap.add_argument("--session", default=SESSION)
@@ -165,11 +170,29 @@ async def main() -> None:
         await conn.close()
         return
 
-    if not args.dest:
-        await conn.close()
-        sys.exit("--dest 'lat,lng[,name]' が必要です")
-
-    dests = [parse_dest(d) for d in args.dest]
+    # ---- GUIDANCE_START ペイロードの用意（ファイル読み or --dest から組立） ----
+    from_json_payload = None
+    if args.from_guidance_json:
+        with open(args.from_guidance_json, encoding="utf-8") as f:
+            from_json_payload = json.load(f)
+        if from_json_payload.get("key") != "GUIDANCE_START":
+            await conn.close()
+            sys.exit("--from-guidance-json の key が GUIDANCE_START ではありません")
+        gds = from_json_payload.get("payload", {}).get("guidanceDestinations", [])
+        if not gds:
+            await conn.close()
+            sys.exit("--from-guidance-json に guidanceDestinations がありません")
+        # ROUTE_CALCULATE の最終目的地用に各地点の座標・名称を取り出す
+        dests = []
+        for gd in gds:
+            loc = gd["destination"]["locationTokens"]["geoLocation"][0]["location"]
+            nm = gd["destination"]["locationTokens"]["geoLocation"][0].get("name", "")
+            dests.append((loc["latitude"], loc["longitude"], nm or ""))
+    else:
+        if not args.dest:
+            await conn.close()
+            sys.exit("--dest 'lat,lng[,name]' が必要です（または --from-guidance-json）")
+        dests = [parse_dest(d) for d in args.dest]
 
     # ---- optional ROUTE_CALCULATE (計算のみ。実POST は --send 時) ----
     if args.with_route_calc:
@@ -192,10 +215,10 @@ async def main() -> None:
                     "start": start,
                     "destination": {"latitude": dests[-1][0], "longitude": dests[-1][1]},
                 },
-                "chargingStopsStrategy": "automaticFastest",
                 "minChargeAtDestinationInSoC": 10,
                 "minChargeAtChargingStopsInSoC": 10,
-                **({"currentChargeInSoC": cur_soc} if cur_soc is not None else {}),
+                **({"currentChargeInSoC": args.soc if args.soc is not None else cur_soc}
+                   if (args.soc is not None or cur_soc is not None) else {}),
                 "traffic": True,
             },
         }
@@ -208,16 +231,19 @@ async def main() -> None:
             await poll_status(conn, args.vin, resp)
 
     # ---- GUIDANCE_START (実車ナビへ送信) ----
-    payload = {
-        "key": "GUIDANCE_START",
-        "payload": {
-            "spin": None,
-            "guidanceDestinations": [guidance_destination(la, ln, nm) for (la, ln, nm) in dests],
-            "expirationTime": None,
-            "routeOptions": ROUTE_OPTIONS,
-            "evRouteOptions": EV_ROUTE_OPTIONS,
-        },
-    }
+    if from_json_payload is not None:
+        payload = from_json_payload
+    else:
+        payload = {
+            "key": "GUIDANCE_START",
+            "payload": {
+                "spin": None,
+                "guidanceDestinations": [guidance_destination(la, ln, nm) for (la, ln, nm) in dests],
+                "expirationTime": None,
+                "routeOptions": ROUTE_OPTIONS,
+                "evRouteOptions": EV_ROUTE_OPTIONS,
+            },
+        }
     print("\n=== GUIDANCE_START (POST /connect/v1/vehicles/{vin}/commands) ===")
     print(f"経由地 {len(dests)} 件: " + " -> ".join(nm or f"({la},{ln})" for la, ln, nm in dests))
     print(json.dumps(payload, indent=2, ensure_ascii=False))

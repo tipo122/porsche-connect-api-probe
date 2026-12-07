@@ -12,6 +12,9 @@ certs/*.crt
 # ライブAPI検証のトークン・キャプチャ（秘密情報、コミットしない）
 porsche.session
 porsche_captcha.html
+# 送信/計算の作業ファイル（実GPS・自宅座標・ルートを含むためコミットしない）
+.guidance.json
+.routecalc.json
 
 # 秘密情報・解析対象は絶対にコミットしない（保険: フォルダ外に置かれても除外）
 session.json

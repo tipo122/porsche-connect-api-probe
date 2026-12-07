@@ -273,10 +273,21 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 
 採取・再現環境は `tools/android-capture/`（SSL 平文フックのスクリプトは未収録。方式＝`libssl.so` の `SSL_write`/`SSL_read` を frida でフックし平文をファイルへ退避）。**採取した平文には実トークン・VIN・実 GPS 座標・実 POI 名が含まれるため、復号ダンプはリポジトリに置かない。** 本項に記すのはバイト数・コマンド名・フィールド構造のみ（座標・トークン・固有名はプレースホルダ）。
 
+### 13.5 API クライアントからのライブ送信成功（2026-12-07・決定的）
+
+§13.4 の構造を API クライアント（`pyporscheconnectapi`＋手動ログインの durable セッション）から再現し、**実車の Taycan 4S Cross Turismo への送信に成功**した。これで §12.1 の 424 を含む「API 同等入力での結果未確認」が解消された。
+
+- 手順は純正アプリと同順の 2 本連続：`ROUTE_CALCULATE` → 直後に同一接続で `GUIDANCE_START`。応答 `{"key":"GUIDANCE_START","status":{"result":"PERFORMED"}}`。
+- 送信した `GUIDANCE_START` 本文は §13.4 の復号キャプチャと**バイト単位で一致**させた（充電3 POI＋自宅。自宅は `entryType:"OFFROAD_LOCATION"`＋住所トークン完備＋`isUserCreated:true` の保存済み目的地形）。充電 POI の座標は `ROUTE_CALCULATE` 応答の `legs[i].points[-1]`、住所/運用者/出力/プラグ/UUID は同 `chargingInformationAtEndOfLeg` 由来。
+- **罠① ROUTE_CALCULATE の 400 `45F01`**（`map_tcpRoutePlannerSelection_paragraph_loadingError`）＝充電プランナー必須パラメータの欠落。`locations` だけの最小 payload では出る。`currentChargeInSoC` と `minChargeAtDestinationInSoC`/`minChargeAtChargingStopsInSoC` を入れると 201 成功。ブロックでもバックエンド障害でもない（同時刻に `GET …/vehicles/{VIN}` は正常）。
+- **罠② GUIDANCE_START 単発の 424 Failed Dependency**（§12.1）＝先行する `ROUTE_CALCULATE` が無い／直前のプラン計算に依存。アプリ同順で `ROUTE_CALCULATE` を先に投げると解消。
+- 送信実装は `send_guidance.py`（`--from-guidance-json` で §13.4 一致の本文をそのまま送れる。`--with-route-calc` で 2 本連続、`--send` で実 POST）。
+
 ## 検証用スクリプト（このリポジトリ）
 
 - `probe_capabilities.py` … セッショントークンで各車両の capability を取得（読み取り専用）。
 - `send_route.py` … `ROUTE_CALCULATE` のテスト送信。デフォルト dry-run、`--send` で実送信。
+- `send_guidance.py` … `GUIDANCE_START`（多拠点ルートの「車に送信」）のテスト送信。デフォルト dry-run、`--send` で実送信。`--from-guidance-json <file>` で §13.4 一致の本文をそのまま送信、`--with-route-calc` で `ROUTE_CALCULATE` を先に実行、`--start`/`--soc` で計算パラメータ指定。**ライブ送信成功は §13.5。**
 - `porsche_api.py` … 認証済みライブ・ヘルパ（トークン自動リフレッシュ＋生ステータス/ボディ表示）。
   - `vehicles` … 車両一覧（読み取り）。
   - `charging-search LAT LON [RADIUS_M]` … 充電 POI の perimeter 検索（読み取り・9.1 で確認済み）。
