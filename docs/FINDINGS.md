@@ -165,7 +165,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
 
 ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
 
-> Porsche Charging Planner の多拠点送信には `GUIDANCE_START` を呼ぶ経路がある（§13）。§12.1 の直接試行では HTTP 424 が返った。純正アプリの要求と同等の入力で API クライアントから送信できるか、PCM に経由地が反映されるかは未確認。
+> Porsche Charging Planner の多拠点送信は `GUIDANCE_START` を `POST …/commands` で呼ぶ（実機の復号通信で確定＝§13.4）。純正アプリの成功時は先に `ROUTE_CALCULATE`、続けて `GUIDANCE_START`＋`guidanceDestinations[]` を送り、応答 `result:"PERFORMED"`。§12.1 の直接試行（過去 payload）は HTTP 424。純正同等入力での API 結果と、PCM への経由地反映は未確認。
 
 - **`GUIDANCE_START`**（ルート案内を要求）。payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
   - `routeOptions` = `{avoidTollRoads, avoidVignette, avoidMotorways, avoidFerries, avoidCarTrains, avoidSeasonallyLimited, preferHighPass, avoidHovLanes}`。
@@ -248,7 +248,7 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 | 10:33:34.438 | 既存の TLS 接続で 8,098 バイト送信 |
 | 10:33:34.855 | サーバーから 480 バイト受信 |
 
-接続先の IP は、先行キャプチャの TLS ハンドシェイクで `api.ppa.porsche.com` と照合済み。今回の送信では既存接続を再利用していた。アプリには **“The route has been sent to the vehicle.”** と表示された。TLS の HTTP パス・コマンド名・本文・応答ステータスは未観測。パケットキャプチャには他の通信も含まれるため、リポジトリには観測時刻とバイト数だけを記録する。
+接続先の IP は、先行キャプチャの TLS ハンドシェイクで `api.ppa.porsche.com` と照合済み。今回の送信では既存接続を再利用していた。アプリには **“The route has been sent to the vehicle.”** と表示された。このパケットキャプチャ自体は暗号化のままで、HTTP パス・コマンド名・本文・応答ステータスは **§13.4 の復号観測で確定**した（8,098 バイトの送信の中身も特定）。パケットキャプチャには他の通信も含まれるため、リポジトリには観測時刻とバイト数だけを記録する。
 
 先行試行には、キャプチャ対象外の Wi-Fi 経路を使用していたものと、プロキシで送信に対応する要求を特定できなかったものがある。新規接続が記録されない場合も、既存接続上の通信はあり得る。先行試行では Google ルーティングのホストへの接続も観測した。経路計算と車両への送信は別々に検証する。
 
@@ -256,7 +256,22 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 
 - 過去の読み取り比較では、アプリ送信前後および再確認時に `DESTINATIONS` の snapshotId とエントリに追加・削除・順序変更が見られなかった。この観測で分かるのは、公開計測値に多拠点ルートが現れなかったこと。
 - 今回の完了表示はアプリ側の観測。PCM で最終目的地と経由地が同じ順序で表示されたかは未確認。
-- `GUIDANCE_START` は APK で確認した送信経路。今回の暗号化通信に含まれたコマンド名を直接確認したものではない。API クライアントから過去の payload を送った試行は 424（§12.1）。純正アプリと同等の入力に対する API の結果は未確認。
+- `GUIDANCE_START` が送信コマンドであることは、§13.4 の復号観測で**通信レベルで直接確認済み**（本文の `"key":"GUIDANCE_START"`、応答 `result:"PERFORMED"`）。API クライアントから過去の payload を送った直接試行は 424（§12.1）で、純正アプリと同等入力での API 結果は未確認だが、成功時 payload の構造は §13.4 で判明した。
+
+### 13.4 送信の復号観測（SSL 平文フック、2026-12-07・決定的）
+
+§13.2 のパケットキャプチャは暗号化のままだったため、同じエミュレータ環境で frida により BoringSSL（`libssl.so`）の `SSL_write`/`SSL_read` を直接フックし、暗号化前／復号後の平文を採取した。プロキシを使わずアプリ内の TLS 境界で読むため、証明書ピン止め・mTLS・接続プール再利用のいずれの影響も受けない。§13.2 でプロキシ（mitmproxy）方式が送信を取り逃したのは、起動時に確立済みの直結接続（api.ppa への HTTP/1.1 keep-alive）を送信が再利用し、プロキシに乗らなかったためと判明した（pcap に当該宛先への SYN が無かったことと整合）。
+
+「車に送信」1 回で、`POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands`（HTTP/1.1、`Authorization: Bearer <JWT>`、`Content-Type: application/json`）が 2 本連続した：
+
+1. **`ROUTE_CALCULATE`**（Content-Length ≈690）: `{"key":"ROUTE_CALCULATE","payload":{… "locations":{"start":{lat,lng},"destination":{lat,lng}}, "chargingStopsStrategy":"automaticFastest", "currentChargeInSoC":<SoC>, "minChargeAtDestinationInSoC":…, "minChargeAtChargingStopsInSoC":…, "departAt":… …}}`。
+2. **`GUIDANCE_START`**（Content-Length 6256）: `{"key":"GUIDANCE_START","payload":{"spin":null,"guidanceDestinations":[… N 件 …]}}`。応答は `{"key":"GUIDANCE_START","status":{"result":"PERFORMED"}}`。
+   - この送信の `SSL_write` は **8,076 バイト**（ヘッダ約1,800＋本文6,256）で、§13.2 の pcap が記録した **8,098 バイトの送信バーストと一致**する。すなわち同一の送信を今回は中身まで復号できた。
+   - `guidanceDestinations[]` は多拠点ルートの地点列（充電スポットを含む POI エントリ＋最終目的地）が順序どおり入る。各エントリは `destination.entryType`・`tokens.name`/`city`/`street`/`postCode`・`metaTokens.categoryId`・`locationTokens.geoLocation[].location{latitude,longitude,altitude}`・`entryFlags`（`poiFuelTypeElectric` など）を持つ。今回の試験送信は充電ストップ3件＋最終目的地1件の計4件だった。
+
+これにより §13.1〜13.3 の推定（APK から読んだ `GUIDANCE_START` 送信経路）が**通信レベルで裏付けられた**。ベース地図/経路計算には Google（`clients4.google.com /glm/mmap/api` への POST）も併用されるが、**EV 充電プラン込みのルート計算と車両への送信自体は Porsche クラウド（api.ppa）の `…/commands`** で行われる。
+
+採取・再現環境は `tools/android-capture/`（SSL 平文フックのスクリプトは未収録。方式＝`libssl.so` の `SSL_write`/`SSL_read` を frida でフックし平文をファイルへ退避）。**採取した平文には実トークン・VIN・実 GPS 座標・実 POI 名が含まれるため、復号ダンプはリポジトリに置かない。** 本項に記すのはバイト数・コマンド名・フィールド構造のみ（座標・トークン・固有名はプレースホルダ）。
 
 ## 検証用スクリプト（このリポジトリ）
 

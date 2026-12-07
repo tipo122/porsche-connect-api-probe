@@ -19,9 +19,9 @@ flowchart LR
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
 > ### 多拠点ルート送信の検証状況
-> Android 版 My Porsche v21.26.48 の Porsche Charging Planner で「車に送信」を押すと、直後に Porsche API と照合済みの接続でデータの送受信が発生し、アプリに送信完了が表示された。APK の Smali では、目的地同期が利用可能な場合に順序付きの地点列を `GUIDANCE_START` として送る処理を確認した（[解析と実測](docs/FINDINGS.md#13-多拠点ルートの車に送信apk解析と通信観測)）。
+> Android 版 My Porsche v21.26.48 の Porsche Charging Planner で「車に送信」を押すと、**Porsche クラウド（`api.ppa.porsche.com`）へ `POST …/vehicles/{VIN}/commands` が送られる**。エミュレータ上で `libssl.so` の TLS を frida でフックして平文を採取し、本文が `ROUTE_CALCULATE` に続く **`GUIDANCE_START` ＋順序付き `guidanceDestinations[]`**（応答 `result:"PERFORMED"`）であることを確認した。この復号 `SSL_write`（8,076B）は別途の pcap が記録した 8,098B の送信と一致する（[解析と実測](docs/FINDINGS.md#13-多拠点ルートの車に送信apk解析と通信観測)）。
 >
-> この試行で送られた HTTP コマンド名と、同じ経由地が同じ順序で実車の PCM に届いたかは未確認。
+> 同じ経由地が同じ順序で実車の PCM に届いたか、および API クライアントからの直接送信（§12.1 は 424）は未確認。
 
 ## ゴールと現状
 
@@ -36,7 +36,7 @@ flowchart LR
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
-- **送信経路の切り分け**（[FINDINGS §12–13](docs/FINDINGS.md)）。`DESTINATIONS_EDIT` は単一の目的地メモリ項目の追加・削除を検証済み。多拠点ルートは純正アプリのクラウド通信を観測済みで、`GUIDANCE_START` の直接呼び出しと PCM への反映は別途検証が必要。
+- **送信経路の切り分け**（[FINDINGS §12–13](docs/FINDINGS.md)）。`DESTINATIONS_EDIT` は単一の目的地メモリ項目の追加・削除を検証済み。多拠点ルートは純正アプリが `GUIDANCE_START`（`POST …/commands`）で Porsche クラウドへ送ることを**復号通信で確定**（§13.4）。残るは API クライアントからの直接送信（§12.1 は 424）と PCM への反映の検証。
 
 **次**。PCM で経由地の順序を照合し、単一目的地の登録と `ROUTE_CALCULATE` の計算を足場に MCP サーバの実装を進める。詳細は [DESIGN](docs/DESIGN.md)。
 
