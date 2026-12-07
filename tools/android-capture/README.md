@@ -1,7 +1,13 @@
 # Android アプリ通信キャプチャ環境
 
-My Porsche アプリ（`com.porsche.one`）を Android エミュレータで動かし、TLS ピンニングを
-無効化して HTTPS を復号・採取するための再現環境。`docs/FINDINGS.md` §13.1b の採取に使用。
+My Porsche アプリ（`com.porsche.one`）を Android エミュレータで動かし、HTTPS を復号・採取
+するための再現環境。`docs/FINDINGS.md` §13 の採取に使用。採取方式は2通り：
+
+- **mitmproxy 方式**（`capture.sh`）: TLS ピン無効化＋プロキシで復号。手軽だが、
+  **起動時に確立済みの keep-alive 接続を再利用するリクエストは捕捉できない**（§13.4）。
+- **SSL 平文フック方式**（`capture-ssl.sh`、推奨）: `libssl.so` の `SSL_write`/`SSL_read`
+  を frida でフックしてアプリ内の平文を読む。プロキシ不要・ピン止め/mTLS/接続プール無関係で、
+  上記の取り逃しが無い。`api.ppa.porsche.com` のようにピンが強いホストはこちらが確実。
 
 > **何に使うか**: アプリの「車に送信」やプランニングが実際にどのエンドポイントへ通信するかを
 > 平文で観測する。macOS (Apple Silicon) + Homebrew 前提。
@@ -60,17 +66,47 @@ cd tools/android-capture
 ./down.sh       # 全プロセス停止・エミュレータ終了・プロキシ解除（.work/flows.mitm は保持）
 ```
 
-## キャプチャ健全性の確認
+### SSL 平文フック方式（推奨・§13.4 の採取に使用）
 
-「Send で何も飛ばない」が本物か（ただ取れていないだけでないか）は、`api.ppa.porsche.com`
-が復号できているかで判定する。`./analyze.sh ppa` に 200 応答が出ていれば本丸APIは捕捉できている。
-ピン済みホスト（`checks.ppa.porsche.com` / `identity.porsche.com` 等）でも、接続すれば
-`.work/mitm.log` に `server connect` の痕跡が残る。Send 時にそのどちらも出なければ、本当に
-クラウドへ通信していない。
+mitmproxy がピン止めや既存接続の再利用で取り逃すホスト（`api.ppa.porsche.com` など）は、
+TLS 境界の平文を直接読むこちらで確実に採れる。`up.sh` 後、ログイン済みの状態で：
+
+```bash
+./capture-ssl.sh        # proxy OFF ＋ SSL_write/SSL_read フックを稼働プロセスへ（Ctrl-C で停止）
+```
+
+別ターミナルで操作（「車に送信」など）を実行し、採取内容を確認：
+
+```bash
+./analyze-ssl.sh            # porsche のリクエスト行＋コマンドキー（VIN マスク）
+./analyze-ssl.sh all        # 全 HTTP リクエスト行
+```
+
+例（多拠点ルートの「車に送信」1 回）:
+
+```
+POST /app/connect/v1/vehicles/{VIN}/commands HTTP/1.1  Host:api.ppa.porsche.com  Content-Length:690
+POST /app/connect/v1/vehicles/{VIN}/commands HTTP/1.1  Host:api.ppa.porsche.com  Content-Length:6256
+key=ROUTE_CALCULATE
+key=GUIDANCE_START  result=PERFORMED
+```
+
+## キャプチャ健全性の確認（mitmproxy 方式の落とし穴）
+
+mitmproxy は **frida アタッチ後にプロキシ経由で張られた新規接続しか見えない**。アプリ起動時に
+確立済みの直結 keep-alive 接続を再利用したリクエストはプロキシを素通りし、`.work/mitm.log` に
+`server connect` すら残らない。実際、§13.4 ではこの盲点により「Send でクラウド通信ゼロ」と
+誤判定していた（pcap には当該宛先への送信があった）。
+
+したがって **「`./analyze.sh ppa` に何も出ない＝クラウド非通信」と結論しない**こと。api.ppa の
+ような keep-alive を使うホストは **SSL 平文フック方式（`capture-ssl.sh`）で再確認**する。
+`./analyze-ssl.sh` に `POST …/commands` と `key=…` が出れば捕捉できている。
 
 ## 注意
 
-- `.work/flows.mitm` には VIN・個人データ・トークンが**平文**で含まれる。コミット・共有しない
-  （`.gitignore` 済み）。`analyze.sh` の出力は VIN のみマスク。
-- QUIC/UDP(443) は mitm で捕捉されない。アプリの観測通信は全て TCP だが、留意。
+- `.work/flows.mitm` と `.work/ssl-plaintext.bin` には VIN・個人データ・トークン・GPS 座標が
+  **平文**で含まれる。コミット・共有しない（`.work/` は `.gitignore` 済み）。`analyze.sh` /
+  `analyze-ssl.sh` の出力は VIN をマスクするが、完全なダンプそのものは外に出さない。
+- QUIC/UDP(443) は mitm で捕捉されない（SSL フック方式なら QUIC でも libssl 経由なら読める）。
+- 単一アプリバージョン・単一環境での手順。アプリ更新で UI 座標やフローは変わりうる。
 - 単一アプリバージョン・単一環境での手順。アプリ更新で UI 座標やフローは変わりうる。
