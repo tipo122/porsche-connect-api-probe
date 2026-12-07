@@ -22,7 +22,7 @@ Claude が実行した解決ステップ（すべてライブ API）:
 - ルート: ラスベガス → 自宅(サニーベル)、**856 km / 532 mi**、走行 約8時間46分。
 - 充電 **3回**（いずれも Electrify America 350kW、Plug&Charge 対応）: Baker → Mojave → Coalinga(Harris Ranch)。
 - 合計充電 約28分、出発 SoC 69% → 到着 SoC 10%、総消費 179 kWh。
-- 各ストップの `chargingParkUuid` も取得でき、`GUIDANCE_START` の経由地として固定可能（§FINDINGS 11）。
+- 各ストップの `chargingParkUuid` も取得できる。純正アプリの送信コードでは、該当する充電地点に `vwPoiReference` と充電スポット情報を付ける（[FINDINGS §13](FINDINGS.md)）。
 
 ## 3. 独立した物理モデルによる妥当性検証
 
@@ -58,7 +58,7 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
 - **希望速度・希望消費率の指定**: ROUTE_CALCULATE には該当入力が無い（§FINDINGS 10）。消費モデルは車種依存で内部決定。調整は `chargingStopsStrategy` / `minCharge*` / `avoid` / 充電事業者優先などで行う。
 - **出発 SoC**: `currentChargeInSoC` で設定可能（ライブ BATTERY_LEVEL を使用）。任意値での再計算も可能。
 - **単位**: 応答は SI 固定。インペリアル表示はクライアント側変換（本ドキュメントの表は変換済み）。
-- **修正プランの車への送信**: `GUIDANCE_START` で目的地＋経由地（充電park UUID 固定）＋回避/充電制約を送れる（§FINDINGS 11）。外部計算の消費量/充電時間をそのまま強制する口は無い。本物の車への書き込みのため、送信は毎回ユーザの明示承認が必要。
+- **修正プランの車への送信**: APK では `GUIDANCE_START` に目的地・経由地・回避/充電設定を詰める。直接試行は HTTP 424 で、実車反映は未確認（[FINDINGS §12–13](FINDINGS.md)）。外部計算の消費量/充電時間をそのまま強制する口は無い。本物の車への書き込みのため、送信は毎回ユーザの明示承認が必要。
 
 ## 5. 安全・運用メモ
 - ROUTE_CALCULATE は計算のみだが車コマンドチャネルへの POST のため、Claude Code の auto モードでは安全分類器がブロックする。実行には権限モードの切替（都度承認）またはユーザ承認が必要。
