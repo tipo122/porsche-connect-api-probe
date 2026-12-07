@@ -283,6 +283,17 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 - **罠② GUIDANCE_START 単発の 424 Failed Dependency**（§12.1）＝先行する `ROUTE_CALCULATE` が無い／直前のプラン計算に依存。アプリ同順で `ROUTE_CALCULATE` を先に投げると解消。
 - 送信実装は `send_guidance.py`（`--from-guidance-json` で §13.4 一致の本文をそのまま送れる。`--with-route-calc` で 2 本連続、`--send` で実 POST）。
 
+### 13.6 GUIDANCE_START の目的地は「住所解決済み」が必須（2026-12-07・決定的）
+
+§13.5 の成功後、別の目的地（NY・マンハッタン）を送ろうとして **424 Failed Dependency** が再発。22 ストップ版・目的地のみ版の両方で 424。切り分けの結果、**原因は目的地エントリの住所トークン未解決**と確定した。
+
+- 成功した目的地（§13.5 の自宅）と失敗した目的地を差分比較すると、差は **`tokens.city`/`street`/`houseNumber`/`postCode`/`state`/`country` と `metaTokens.countryCode` が全部空**、かつ `isUserCreated:false` の点だった（座標・名前は両方入っている）。
+- 同一座標でも、これらの住所トークンを埋め `isUserCreated:true` にすると **PERFORMED**（マンハッタンの The Met を住所完備で送って成功）。
+- すなわち `GUIDANCE_START` は、目的地が **座標＋名前だけの生ピン（空トークンの `OFFROAD_LOCATION`）だと依存解決に失敗して 424**。純正アプリは保存済み目的地 or Google Places 検索結果を送るため常に住所が埋まっており、この罠を踏まない。
+- `GUIDANCE_START` の capability は `isEnabled:true`、`connect:true` でも、目的地が未解決なら 424 になる（車両状態の問題ではない）。
+- **含意**：任意座標を目的地にするには、送信前に**住所解決（逆ジオコーディング）してトークンを埋める**必要がある。Porsche 自前 API は逆ジオコーディング不可（§9.2＝Google Places 委譲）なので、オーケストレータ側で外部ジオコーダ等を使って解決する。充電ストップ（entryType=POI）は `ROUTE_CALCULATE` 応答由来の住所が元から入るため問題ない。
+- **未確認**：多数ストップ（22 件）版が落ちたのも最終目的地が生座標だったためで、`guidanceDestinations` の件数上限自体は未検証のまま。
+
 ## 検証用スクリプト（このリポジトリ）
 
 - `probe_capabilities.py` … セッショントークンで各車両の capability を取得（読み取り専用）。

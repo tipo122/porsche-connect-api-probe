@@ -80,6 +80,13 @@ def guidance_destination(lat: float, lng: float, name: str):
     観測では充電POIは entryType=POI で POI メタと chargingStationInformation を持つが、
     任意座標の目的地は entryType=OFFROAD_LOCATION、entryFlags/chargingStationInformation は
     null で送られていた（§13.4）。本テストは後者の最小形で地点を送る。
+
+    注意（§13.6）: この最小形は tokens の住所（city/street/houseNumber/postCode/state/
+    country）と metaTokens.countryCode が空のため、GUIDANCE_START は目的地の依存解決に
+    失敗して **424 Failed Dependency** を返す。任意座標を目的地にするときは、送信前に
+    住所を逆ジオコーディングして tokens を埋め、isUserCreated=true にすること
+    （--from-guidance-json で住所完備の本文を渡すのが確実）。充電POIは ROUTE_CALCULATE
+    由来の住所が入るため問題ない。
     """
     return {
         "destination": {
