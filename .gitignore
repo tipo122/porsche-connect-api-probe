@@ -18,3 +18,6 @@ session.json
 *.apkm
 *.apk
 *.dex
+porsche.session.bak*
+__pycache__/
+*.pyc
