@@ -18,10 +18,11 @@ flowchart LR
 
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
-> ### 注意: 多拠点（経由地つき）ルートの送信経路は未確定
-> アプリの「車に送信」で**経由地つき順序ルート**が車に出る仕組みは、現時点では**未決定**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13）。確認済みなのは、(1) 多拠点送信後も `GET …?mf=DESTINATIONS` の `snapshotId` は不変で**目的地メモリには保存されない**こと、(2) CARIAD GenX の近接リンク（BLE/USB/WiFi・暗号ペアリング、`TransportType={BLE,IAP2,WiFi}`）が実在すること。ただしこの観測は**クラウド経路か近接ローカル経路かを区別できない**（アクティブ案内はどちらでも目的地メモリに載らないため）。遠隔・未ペアリング端末での可否は実機テスト待ち。
+> ### 注意: アプリの「車に送信」はクラウド非経由（実機確認）／多拠点のクラウド遠隔経路は未発見
+> アプリの「車に送信」は、**単一目的地・多拠点（経由地つき順序ルート）とも Porsche クラウドを一切使わない**ことを、Android エミュレータ＋frida TLSピン無効化＋mitmproxy の実機トラフィック採取で確認した（[`docs/FINDINGS.md`](docs/FINDINGS.md) §13.1b）。本丸 API `api.ppa.porsche.com` は復号できており（＝クラウドを叩けば必ず見える）、送信時はどの Porsche ホストにも接続していない。ルートの経路計算自体は **Google ルーティング**（`geomobileservices-pa.googleapis.com`）。
+> ただし**ローカル送信（CARIAD GenX：BLE/IAP2/WiFi）そのものは実車・BLE の無いエミュレータでは直接観測していない**。直接確認できたのは「クラウドに送っていない」事実。
 >
-> **確定しているのは**: クラウド遠隔で確実に投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）まで。多拠点順序ルートのクラウド遠隔可否は未確定。
+> **確定しているのは**: クラウド遠隔で確実に投入できるのは**単一目的地**（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`、アプリの Send とは別経路）まで。**多拠点順序ルートにはクラウド遠隔の等価経路が見つかっていない**。
 
 ## ゴールと現状
 
@@ -36,7 +37,7 @@ flowchart LR
 - **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
 - **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
 
-- **送信経路の切り分け**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。**多拠点（経由地つき）順序ルートの送信経路はクラウド/近接ローカルのどちらか未確定**（上記「注意」・要実機検証）。`GUIDANCE_START` の対応可否も未確定（424試行はペイロード/前提不足の可能性）。
+- **送信経路の切り分け**（[`docs/FINDINGS.md`](docs/FINDINGS.md) §12–§13）: `DESTINATIONS_EDIT`（単一目的地）はライブ送信・削除まで検証済。**実機トラフィック採取（§13.1b）で、アプリの「車に送信」は単一・多拠点ともクラウド非経由と確認**（プランニングは Google ルーティング）。多拠点のクラウド遠隔等価経路は未発見。`GUIDANCE_START` の対応可否は別途要検証。
 
 **次**: 単一目的地の遠隔投入（`DESTINATIONS_EDIT` ＋ `CS_DESTINATION_SYNC`）を前提に、`ROUTE_CALCULATE` 計算と組み合わせた MCP サーバ雛形 → Cloud Run デプロイ。詳細は [`docs/DESIGN.md`](docs/DESIGN.md)。
 
