@@ -1,52 +1,42 @@
 # porsche-connect-api-probe
 
-Porsche Connect API を解析し、**Claude との会話からルート/充電プランを作って自分の Porsche（Taycan）のナビに送る**ことを目指すプロジェクト。
-最終形は Python 製の API を **Google Cloud Run 上で MCP サーバとして動かし**、Claude から車へルートを送れるようにする。
+Porsche Connect API を解析し、**Claude との会話からルート/充電プランを作って自分の Porsche（Taycan）のナビに送る**ためのプロジェクト。本リポは API の解析記録と検証スクリプト。完成した MCP サーバは別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) にある。
 
-> 詳細は [`docs/`](docs/) を参照。開発を再開するとき・Claude が読み返すときは、まず
-> [`docs/DESIGN.md`](docs/DESIGN.md)（目的・設計・次の一手）と [`docs/FINDINGS.md`](docs/FINDINGS.md)（API解析結果）を読む。
+> **状態（2026-12-08）: 目的は達成済み。** iPhone / CarPlay の Claude 音声モードから会話だけで、車の状態の読み取り → 充電込みのルート計画 → 口頭確認 → 実車 PCM ナビへの送信 → 実際のナビゲーションまで動いた。
+>
+> 初めて読む人は、まず [`docs/FINDINGS.md`](docs/FINDINGS.md) 冒頭の「まずここを読む」（確定事項と未確認事項の一覧）を見る。
 
 ## アーキテクチャ（概要）
 
 ```mermaid
 flowchart LR
-    C["Claude（会話）"] -- "MCP (HTTP/SSE)" --> M["MCP サーバ<br/>(Cloud Run)"]
+    C["Claude（会話・CarPlay 音声）"] -- "MCP (streamable HTTP)<br/>+ OAuth" --> M["MCP サーバ<br/>(Cloud Run)"]
     M -- "POI検索 / chargepoint" --> P["Porsche API<br/>api.ppa.porsche.com/app"]
-    M -- "ROUTE_CALCULATE /<br/>DESTINATIONS_EDIT" --> P
+    M -- "ROUTE_CALCULATE →<br/>GUIDANCE_START" --> P
     P --> CAR["Taycan のナビ"]
 ```
 
 詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
 
-> ### 多拠点ルート送信の検証状況
-> Android 版 My Porsche v21.26.48 の Porsche Charging Planner で「車に送信」を押すと、**Porsche クラウド（`api.ppa.porsche.com`）へ `POST …/vehicles/{VIN}/commands` が送られる**。エミュレータ上で `libssl.so` の TLS を frida でフックして平文を採取し、本文が `ROUTE_CALCULATE` に続く **`GUIDANCE_START` ＋順序付き `guidanceDestinations[]`**（応答 `result:"PERFORMED"`）であることを確認した。この復号 `SSL_write`（8,076B）は別途の pcap が記録した 8,098B の送信と一致する（[解析と実測](docs/FINDINGS.md#13-多拠点ルートの車に送信apk解析と通信観測)）。
->
-> 同じ経由地が同じ順序で実車の PCM に届いたか、および API クライアントからの直接送信（§12.1 は 424）は未確認。
+## 判明したこと（要約）
 
-## ゴールと現状
+- **ルートを車に送る手順**: `ROUTE_CALCULATE` → `GUIDANCE_START` の 2 本を `POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` に続けて送る（ボディ `{"key": "<コマンド>", "payload": {...}}`）。純正アプリの通信を復号して確認し、API クライアントからも実車への送信に成功した（[FINDINGS §13](docs/FINDINGS.md)）。
+- **`ROUTE_CALCULATE`** は計算だけで、ナビには出ない。出発時の SoC と最低 SoC の指定が必須（無いと 400 `45F01`）。
+- **`GUIDANCE_START`** は、先に `ROUTE_CALCULATE` を送っていないか、最終目的地の住所トークンが空だと 424 になる。
+- **地名の解決**: Porsche の API ではできない（アプリは Google Places を使う）。外部ジオコーダ（Nominatim）で座標と住所を得れば送れる。
+- **充電スポット**: Porsche の POI 検索（`pois/search`）で取れる。`orderByDistance` を付けると 400 になる。
+- **`DESTINATIONS_EDIT`** は保存済み目的地の編集で、ナビの案内は始めない。
+- **認証**: `identity.porsche.com`（CAPTCHA あり）。ログインは手元で一度だけ行い、以後は refresh token を使う。refresh token は更新のたびに入れ替わるので、保存先へ書き戻す。
+- **残る未確認**: 長距離ルートの充電ストップが PCM に経由地として表示されるか、など（一覧は [FINDINGS](docs/FINDINGS.md) 冒頭）。
 
-**ゴール**: 会話 → ルート/充電プラン作成 → Porsche ナビへ送信（MCP on Cloud Run）。
+## これまでにやったこと
 
-**済**
-- Docker ベースの再現可能な Python 環境（本リポジトリ）。
-- APK (`com.porsche.one` v21.26.48) の逆コンパイル解析 → `ROUTE_CALCULATE` の payload・送信エンドポイント・コマンド/計測値一覧・解決用API を特定（[`docs/FINDINGS.md`](docs/FINDINGS.md)）。
-- `pyporscheconnectapi` でログイン → ライブで車両 capability を確認（Taycan で `ROUTE_CALCULATE` / `DESTINATIONS_EDIT` 有効）。
-- 検証スクリプト `probe_capabilities.py` / `send_route.py`（`ROUTE_CALCULATE`、既定 dry-run）/ `send_guidance.py`（`GUIDANCE_START`＝車への送信、既定 dry-run）/ `porsche_api.py`（ライブ・ヘルパ）。
-- **ライブで確認**: 充電POI検索 `POST …/pois/search`（perimeter）、保存目的地 `GET …?mf=DESTINATIONS`（`Home` から自宅解決）、`ROUTE_CALCULATE`（**計算のみ**で充電プランを返す）。
-- **オーケストレーション実験**（会話→API解決→プラン取得→独立検証）を実施。Claude の独立物理モデルが Porsche の消費と −4% で一致（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md)）。
-- **走行ペース感度**（+15mph で消費+16%）と、**出発SoC≤80%制約のテーパ考慮・充電ストップ最適化**（CCSライブ検索で停車再配置）を実装・検証（[`docs/ORCHESTRATION.md`](docs/ORCHESTRATION.md) §6）。
-
-- **送信経路の切り分け**（[FINDINGS §12–13](docs/FINDINGS.md)）。`DESTINATIONS_EDIT` は単一の目的地メモリ項目の追加・削除を検証済み。多拠点ルートは純正アプリが `GUIDANCE_START`（`POST …/commands`）で Porsche クラウドへ送ることを**復号通信で確定**（§13.4）。残るは API クライアントからの直接送信（§12.1 は 424）と PCM への反映の検証。
-
-**次**。PCM で経由地の順序を照合し、単一目的地の登録と `ROUTE_CALCULATE` の計算を足場に MCP サーバの実装を進める。詳細は [DESIGN](docs/DESIGN.md)。
-
-## 要点（API）
-
-- コマンド送信: `POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands`、ボディ `{ "key": "<CommandType>", "payload": {...} }`。
-- ルート計算: `ROUTE_CALCULATE`（座標＋min SoC。充電はサーバ自動計画、特定充電器はID明示も可）。
-- ナビに名前付き目的地を送る: `DESTINATIONS_EDIT`（`destinationEntry` に名前・住所・座標）。
-- 解決(ジオコーディング/充電器検索)は Porsche の POI検索・chargepoint API を使う（返るIDが payload と噛み合う）。
-- ライブラリ: [`pyporscheconnectapi`](https://github.com/cjne/pyporscheconnectapi)（新API対応）。認証は `identity.porsche.com`、CAPTCHA あり。
+- APK（`com.porsche.one` v21.26.48）の逆コンパイル解析で、送信エンドポイント、`ROUTE_CALCULATE` の payload、コマンド/計測値の一覧、解決用 API を特定した（[FINDINGS](docs/FINDINGS.md)）。
+- `pyporscheconnectapi` でログインし、ライブで車両 capability、POI 検索、保存目的地、`ROUTE_CALCULATE` を確認した。
+- エミュレータ上の純正アプリの TLS を frida でフックし、「車に送信」の中身が `ROUTE_CALCULATE` → `GUIDANCE_START` であることを確定した（[§13.4](docs/FINDINGS.md)）。
+- `send_guidance.py` から実車へ送信し、PCM への反映を確認した（[§13.5–13.6](docs/FINDINGS.md)）。
+- オーケストレーション実験（会話 → API 解決 → プラン取得 → 独立した物理モデルでの検証）。消費量は Porsche の計算と −4% で一致した（[ORCHESTRATION](docs/ORCHESTRATION.md)）。
+- MCP サーバを別リポで実装し、Cloud Run＋OAuth で claude.ai のカスタムコネクタとして運用。CarPlay 音声モードからの実使用まで確認した（[§14](docs/FINDINGS.md)）。
 
 ## 開発環境（Docker）
 

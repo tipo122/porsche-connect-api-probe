@@ -58,7 +58,7 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
 - **希望速度・希望消費率の指定**: ROUTE_CALCULATE には該当入力が無い（§FINDINGS 10）。消費モデルは車種依存で内部決定。調整は `chargingStopsStrategy` / `minCharge*` / `avoid` / 充電事業者優先などで行う。
 - **出発 SoC**: `currentChargeInSoC` で設定可能（ライブ BATTERY_LEVEL を使用）。任意値での再計算も可能。
 - **単位**: 応答は SI 固定。インペリアル表示はクライアント側変換（本ドキュメントの表は変換済み）。
-- **修正プランの車への送信**: APK では `GUIDANCE_START` に目的地・経由地・回避/充電設定を詰める。直接試行は HTTP 424 で、実車反映は未確認（[FINDINGS §12–13](FINDINGS.md)）。外部計算の消費量/充電時間をそのまま強制する口は無い。本物の車への書き込みのため、送信は毎回ユーザの明示承認が必要。
+- **修正プランの車への送信**: `ROUTE_CALCULATE` → `GUIDANCE_START` で送れる。実車の PCM への反映も確認済み（[FINDINGS §13.5–13.6, §14](FINDINGS.md)）。外部計算の消費量/充電時間をそのまま強制する口は無い。本物の車への書き込みのため、送信は毎回ユーザの明示承認が必要。
 
 ## 5. 安全・運用メモ
 - ROUTE_CALCULATE は計算のみだが車コマンドチャネルへの POST のため、Claude Code の auto モードでは安全分類器がブロックする。実行には権限モードの切替（都度承認）またはユーザ承認が必要。
@@ -100,10 +100,13 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
 
 ### 6.3 構造的な制約（重要）
 - **停車ごとの「上限SoC」フィールドは API に無い**。`minChargeAtChargingStops` は下限のみ。したがって「≤80%」は**停車の配置**で達成する設計で、実走時に車が再プランすれば80%超を選ぶ可能性は残る（ハードキャップではない）。
-- `guidanceDestinations` の要素構造は逆コンパイルからの再構成で**未ライブ検証**。充電ウェイポイントは `chargingParkID`（UUID・確定）に加え `waypoint:{lat,lon}` も併記すべき。→ **送信実験で裏取りが必要**。
+- `guidanceDestinations` の要素構造は、その後の復号観測とライブ送信で確定した（[FINDINGS §13.4–13.6](FINDINGS.md)）。各要素は `destination`（`entryType`・住所トークン・座標など）を持つエントリで、下の 6.4 の形ではない。
 - テーパ曲線・車両諸元（質量/CdA/Crr/効率）は推定値。充電器は Porsche POI DB 由来の実在スポット。
 
-### 6.4 修正版 GUIDANCE_START ペイロード（例・未送信）
+### 6.4 修正版 GUIDANCE_START ペイロード（当時の推定・**実際の構造とは異なる**）
+
+> この例は逆コンパイルからの推定で、実際の `guidanceDestinations[]` の要素は [FINDINGS §13.4](FINDINGS.md) の形。送信できる実装は [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) を参照。
+
 ```json
 {
   "key": "GUIDANCE_START",
@@ -113,7 +116,7 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
       {"chargingParkID": "<Baker/Monta UUID>",     "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
       {"chargingParkID": "<Mojave EA UUID>",        "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
       {"chargingParkID": "<Coalinga EA UUID>",      "waypointType": "chargingWaypoint", "pauseTimeInSeconds": 0},
-      {"waypoint": {"latitude": 37.3874, "longitude": -121.9940}, "chargingParkID": null, "waypointType": "destination", "pauseTimeInSeconds": 0}
+      {"waypoint": {"latitude": <自宅の緯度>, "longitude": <自宅の経度>}, "chargingParkID": null, "waypointType": "destination", "pauseTimeInSeconds": 0}
     ],
     "expirationTime": null,
     "routeOptions": {"avoidTollRoads": false, "avoidVignette": false, "avoidMotorways": false, "avoidFerries": false, "avoidCarTrains": false, "avoidSeasonallyLimited": false, "preferHighPass": false, "avoidHovLanes": false},
@@ -123,6 +126,6 @@ Porsche のプランが妥当かを、Claude が独立に再計算して検証�
 ```
 → 実 UUID は実行時にライブ ROUTE_CALCULATE / POI 検索から取得して埋める。送信は `GUIDANCE_START` の構造をライブ検証し、ユーザ承認を得てから。
 
-### 6.5 次段階（この順で進める）
+### 6.5 次段階（2026-12-08: 1・2 とも実施済み。結果は FINDINGS §13.5–13.6, §14）
 1. **送信実験**: `GUIDANCE_START`（まずは最小構成＝目的地のみ、次に充電ウェイポイント付き）を実際に車へ送り、応答・ナビ反映・payload 構造を検証。要ユーザ明示承認。
 2. **自動化サービス実装**: 上記フロー（現在地/目的地解決→ROUTE_CALCULATE→指定ペースの物理モデル→CCSライブ検索→テーパ最適化→GUIDANCE_START 生成）を **走行ペースを引数**に取る MCP サーバとして実装し、Cloud Run へ。送信は明示確認必須。
