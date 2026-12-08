@@ -1,92 +1,94 @@
 # porsche-connect-api-probe
 
-Porsche Connect API を解析し、**Claude との会話からルート/充電プランを作って自分の Porsche（Taycan）のナビに送る**ためのプロジェクト。本リポは API の解析記録と検証スクリプト。完成した MCP サーバは別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) にある。
+**English** | [日本語](README.ja.md)
 
-> **状態（2026-12-08）: 目的は達成済み。** iPhone / CarPlay の Claude 音声モードから会話だけで、車の状態の読み取り → 充電込みのルート計画 → 口頭確認 → 実車 PCM ナビへの送信 → 実際のナビゲーションまで動いた。
+A project to **plan a route with an EV charging plan in a conversation with Claude and send it to my own Porsche (Taycan)'s navigation**. This repository holds the API analysis notes and the test scripts. The finished MCP server lives in a separate repository, [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp).
+
+> **Status (2026-12-08): the goal is achieved.** From the Claude voice mode on iPhone / CarPlay, through conversation alone, it reads the car's status → plans a route with charging → gets spoken confirmation → sends it to the real car's PCM navigation → and the car actually navigates there.
 >
-> 初めて読む人は、まず [`docs/FINDINGS.md`](docs/FINDINGS.md) 冒頭の「まずここを読む」（確定事項と未確認事項の一覧）を見る。
+> If you are new here, start with "Start here" at the top of [`docs/FINDINGS.md`](docs/FINDINGS.md) (tables of what is confirmed and what is still open).
 
-## アーキテクチャ（概要）
+## Architecture (overview)
 
 ```mermaid
 flowchart LR
-    C["Claude（会話・CarPlay 音声）"] -- "MCP (streamable HTTP)<br/>+ OAuth" --> M["MCP サーバ<br/>(Cloud Run)"]
-    M -- "POI検索 / chargepoint" --> P["Porsche API<br/>api.ppa.porsche.com/app"]
+    C["Claude (chat / CarPlay voice)"] -- "MCP (streamable HTTP)<br/>+ OAuth" --> M["MCP server<br/>(Cloud Run)"]
+    M -- "POI search / chargepoint" --> P["Porsche API<br/>api.ppa.porsche.com/app"]
     M -- "ROUTE_CALCULATE →<br/>GUIDANCE_START" --> P
-    P --> CAR["Taycan のナビ"]
+    P --> CAR["Taycan navigation"]
 ```
 
-詳細な構成図・送信シーケンスは [`docs/DESIGN.md`](docs/DESIGN.md) を参照。
+See [`docs/DESIGN.md`](docs/DESIGN.md) for the detailed diagrams and send sequence.
 
-## 判明したこと（要約）
+## What we found (summary)
 
-- **ルートを車に送る手順**: `ROUTE_CALCULATE` → `GUIDANCE_START` の 2 本を `POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` に続けて送る（ボディ `{"key": "<コマンド>", "payload": {...}}`）。純正アプリの通信を復号して確認し、API クライアントからも実車への送信に成功した（[FINDINGS §13](docs/FINDINGS.md)）。
-- **`ROUTE_CALCULATE`** は計算だけで、ナビには出ない。出発時の SoC と最低 SoC の指定が必須（無いと 400 `45F01`）。
-- **`GUIDANCE_START`** は、先に `ROUTE_CALCULATE` を送っていないか、最終目的地の住所トークンが空だと 424 になる。
-- **地名の解決**: Porsche の API ではできない（アプリは Google Places を使う）。外部ジオコーダ（Nominatim）で座標と住所を得れば送れる。
-- **充電スポット**: Porsche の POI 検索（`pois/search`）で取れる。`orderByDistance` を付けると 400 になる。
-- **`DESTINATIONS_EDIT`** は保存済み目的地の編集で、ナビの案内は始めない。
-- **認証**: `identity.porsche.com`（CAPTCHA あり）。ログインは手元で一度だけ行い、以後は refresh token を使う。refresh token は更新のたびに入れ替わるので、保存先へ書き戻す。
-- **残る未確認**: 長距離ルートの充電ストップが PCM に経由地として表示されるか、など（一覧は [FINDINGS](docs/FINDINGS.md) 冒頭）。
+- **How to send a route to the car**: send two requests in a row, `ROUTE_CALCULATE` then `GUIDANCE_START`, to `POST https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` (body `{"key": "<command>", "payload": {...}}`). Confirmed by decrypting the official app's traffic, and an API client also sent successfully to the real car ([FINDINGS §13](docs/FINDINGS.md)).
+- **`ROUTE_CALCULATE`** only calculates; nothing appears on the navigation. The departure SoC and minimum SoC values are required (without them: 400 `45F01`).
+- **`GUIDANCE_START`** returns 424 if no `ROUTE_CALCULATE` was sent first, or if the final destination's address tokens are empty.
+- **Resolving place names**: not possible with the Porsche API (the app uses Google Places). With coordinates and an address from an external geocoder (Nominatim), sending works.
+- **Charging stations**: available from Porsche's POI search (`pois/search`). Adding `orderByDistance` causes a 400.
+- **`DESTINATIONS_EDIT`** edits saved destinations; it does not start guidance.
+- **Authentication**: `identity.porsche.com` (with CAPTCHA). Log in once on your own machine, then use the refresh token. The refresh token changes on every refresh, so write it back to wherever it is stored.
+- **Still open**: whether the charging stops of a long route appear on the PCM as waypoints, and a few more (full list at the top of [FINDINGS](docs/FINDINGS.md)).
 
-## これまでにやったこと
+## What has been done
 
-- APK（`com.porsche.one` v21.26.48）の逆コンパイル解析で、送信エンドポイント、`ROUTE_CALCULATE` の payload、コマンド/計測値の一覧、解決用 API を特定した（[FINDINGS](docs/FINDINGS.md)）。
-- `pyporscheconnectapi` でログインし、ライブで車両 capability、POI 検索、保存目的地、`ROUTE_CALCULATE` を確認した。
-- エミュレータ上の純正アプリの TLS を frida でフックし、「車に送信」の中身が `ROUTE_CALCULATE` → `GUIDANCE_START` であることを確定した（[§13.4](docs/FINDINGS.md)）。
-- `send_guidance.py` から実車へ送信し、PCM への反映を確認した（[§13.5–13.6](docs/FINDINGS.md)）。
-- オーケストレーション実験（会話 → API 解決 → プラン取得 → 独立した物理モデルでの検証）。消費量は Porsche の計算と −4% で一致した（[ORCHESTRATION](docs/ORCHESTRATION.md)）。
-- MCP サーバを別リポで実装し、Cloud Run＋OAuth で claude.ai のカスタムコネクタとして運用。CarPlay 音声モードからの実使用まで確認した（[§14](docs/FINDINGS.md)）。
+- Decompiled the APK (`com.porsche.one` v21.26.48) and identified the send endpoint, the `ROUTE_CALCULATE` payload, the lists of commands and measurements, and the resolution APIs ([FINDINGS](docs/FINDINGS.md)).
+- Logged in with `pyporscheconnectapi` and checked vehicle capabilities, POI search, saved destinations and `ROUTE_CALCULATE` live.
+- Hooked the official app's TLS with frida on an emulator and confirmed that "Send to vehicle" is `ROUTE_CALCULATE` → `GUIDANCE_START` ([§13.4](docs/FINDINGS.md)).
+- Sent to the real car from `send_guidance.py` and confirmed it appeared on the PCM ([§13.5–13.6](docs/FINDINGS.md)).
+- An orchestration experiment (conversation → API resolution → plan → verification with an independent physics model). Energy use agreed with Porsche's calculation within −4% ([ORCHESTRATION](docs/ORCHESTRATION.md)).
+- Implemented the MCP server in a separate repository and ran it on Cloud Run with OAuth as a claude.ai custom connector, up to real use from CarPlay voice mode ([§14](docs/FINDINGS.md)).
 
-## 開発環境（Docker）
+## Development environment (Docker)
 
-Python 3.13 のコンテナを立て、リポジトリを `/workspace` にマウントする。環境（通常PC / クラウド）を自動判別。
+Starts a Python 3.13 container with the repository mounted at `/workspace`. Detects the environment (normal PC / cloud) automatically.
 
 ```bash
-make          # ヘルプ
-make up       # ビルドして起動
-make shell    # コンテナ内シェル
-make run      # サンプル実行（src/hello.py）
-make down     # 停止・削除
+make          # help
+make up       # build and start
+make shell    # shell inside the container
+make run      # run the sample (src/hello.py)
+make down     # stop and remove
 ```
 
-パッケージ追加は `requirements.txt` に書いて `make up`（または `docker compose up -d --build`）。
-現在 `requirements.txt` に `pyporscheconnectapi` を含む。
+To add packages, list them in `requirements.txt` and run `make up` (or `docker compose up -d --build`).
+`requirements.txt` currently includes `pyporscheconnectapi`.
 
-### 検証スクリプトの使い方（コンテナ内 `/workspace`）
+### Using the test scripts (inside the container, `/workspace`)
 
-事前に一度ログインしてトークンを作る（password と CAPTCHA は手元で入力）:
+Log in once first to create the token (type the password and CAPTCHA yourself):
 ```bash
 make shell
-# コンテナ内で:
-porschecli -e <PorscheのEmail> -s /workspace/porsche.session -j list
-#   CAPTCHA が出たら porsche_captcha.html をブラウザで開いて文字を入力
+# inside the container:
+porschecli -e <your Porsche email> -s /workspace/porsche.session -j list
+#   if a CAPTCHA appears, open porsche_captcha.html in a browser and enter the characters
 ```
 
-capability 確認（読み取り専用）:
+Check capabilities (read-only):
 ```bash
 docker compose exec -T dev python /workspace/probe_capabilities.py /workspace/porsche.session
 ```
 
-ルート計算テスト（`ROUTE_CALCULATE`。既定は dry-run。実送信は `--send`）:
+Route calculation test (`ROUTE_CALCULATE`; dry-run by default, `--send` to actually send):
 ```bash
 docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng>        # dry-run
-docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng> --send  # 実送信
+docker compose exec -T dev python /workspace/send_route.py --vin <VIN> --dest <lat,lng> --send  # actually send
 ```
 
-車への送信テスト（`GUIDANCE_START`。純正アプリの「車に送信」= §13.4 の実測構造を再現。既定 dry-run）:
+Send-to-car test (`GUIDANCE_START`; reproduces the structure of the official app's "Send to vehicle" observed in §13.4; dry-run by default):
 ```bash
-# dry-run（単一／多拠点。最後が最終目的地）
+# dry-run (single / multi-stop; the last one is the final destination)
 docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,name>"
 docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,A>" --dest "<lat,lng,B>"
-# 実車のナビへ送信（要・内容確認）
+# send to the real car's navigation (review the content first)
 docker compose exec -T dev python /workspace/send_guidance.py --vin <VIN> --dest "<lat,lng,name>" --send
 ```
 
-> ⚠️ `--send` は実車への外向き操作（特に `GUIDANCE_START` は車のナビに書き込む）。送信前に内容（JSON）を確認すること。
-> `porsche.session`（トークン）・`porsche_captcha.html`・`out/` は `.gitignore` 済み。VIN 等はコミットしない。
+> ⚠️ `--send` acts on the real car (`GUIDANCE_START` in particular writes to the car's navigation). Review the content (JSON) before sending.
+> `porsche.session` (tokens), `porsche_captcha.html` and `out/` are in `.gitignore`. Never commit VINs or similar.
 
-## 通常PCでの素の起動
+## Plain start on a normal PC
 ```bash
 git clone https://github.com/tipo122/porsche-connect-api-probe.git
 cd porsche-connect-api-probe
@@ -94,59 +96,59 @@ docker compose up -d --build
 docker compose exec dev bash
 docker compose down
 ```
-`git` や C拡張ビルドが要るときだけ `docker compose build --build-arg INSTALL_APT=true`。
+Only when you need `git` or C-extension builds: `docker compose build --build-arg INSTALL_APT=true`.
 
-## 社内プロキシ環境（TLS傍受あり）
-CA証明書を `certs/` に置いてからビルドすれば HTTPS 傍受環境でも pip が通る。
+## Behind a corporate proxy (TLS interception)
+Put the CA certificate in `certs/` before building, and pip works through HTTPS interception.
 ```bash
 cp /path/to/corporate-ca.crt certs/
 docker compose up -d --build
 ```
 
-## Anthropic クラウドサンドボックスでの再現
+## Reproducing in the Anthropic cloud sandbox
 ```bash
 cp /root/.ccr/ca-bundle.crt certs/proxy-ca.crt
 docker compose -f compose.yaml -f compose.cloud.yaml up -d --build
 docker compose -f compose.yaml -f compose.cloud.yaml exec dev bash
 ```
-（Dockerデーモンが止まっていれば先に `dockerd &`。）
+(If the Docker daemon is not running, start it first with `dockerd &`.)
 
-## ファイル構成
-- `Dockerfile` / `compose.yaml` / `compose.cloud.yaml` / `Makefile` … 開発環境。
-- `requirements.txt` / `src/` … 依存とサンプル。
-- `probe_capabilities.py` / `send_route.py` / `send_guidance.py` / `porsche_api.py` … API 検証スクリプト。
-- `docs/` … 設計・解析ドキュメント:
-  - [`DESIGN.md`](docs/DESIGN.md) … 目的・アーキテクチャ・意思決定・次の一手。
-  - [`FINDINGS.md`](docs/FINDINGS.md) … API リバースエンジニアリング結果。
-  - [`API_SURFACE.md`](docs/API_SURFACE.md) … エンドポイント/コマンド/計測値の一覧。
-  - [`ROUTE_CALCULATE.md`](docs/ROUTE_CALCULATE.md) … ROUTE_CALCULATE payload 詳細。
-  - [`ORCHESTRATION.md`](docs/ORCHESTRATION.md) … 会話→API解決→プラン取得→独立物理検証の実験ログ。
-- `Dockerfile` … Python 3.13-slim ベース。CAは certs/ から取り込み、apt は任意。
-- `compose.yaml` … 汎用の起動設定。
-- `compose.cloud.yaml` … クラウド専用オーバーライド（ホストネット+プロキシ）。
-- `requirements.txt` / `src/` … 依存とコード。
+## Files
+- `Dockerfile` / `compose.yaml` / `compose.cloud.yaml` / `Makefile` … development environment.
+- `requirements.txt` / `src/` … dependencies and a sample.
+- `probe_capabilities.py` / `send_route.py` / `send_guidance.py` / `porsche_api.py` … API test scripts.
+- `docs/` … design and analysis documents (each also available in Japanese as `*.ja.md`):
+  - [`DESIGN.md`](docs/DESIGN.md) … goal, architecture, decisions, and what changed in the implementation.
+  - [`FINDINGS.md`](docs/FINDINGS.md) … API reverse-engineering results.
+  - [`API_SURFACE.md`](docs/API_SURFACE.md) … list of endpoints / commands / measurements.
+  - [`ROUTE_CALCULATE.md`](docs/ROUTE_CALCULATE.md) … ROUTE_CALCULATE payload details.
+  - [`ORCHESTRATION.md`](docs/ORCHESTRATION.md) … log of the conversation → API resolution → plan → independent physics check experiment.
+- [`tools/android-capture/`](tools/android-capture/README.md) … emulator capture setup used to observe the official app's traffic.
+- `Dockerfile` … based on Python 3.13-slim. Pulls CAs from certs/; apt is optional.
+- `compose.yaml` … general start configuration.
+- `compose.cloud.yaml` … cloud-only override (host network + proxy).
 
-## Porsche Connect API の検証ワークフロー
-自分の車両・自分の Porsche ID アカウントでの個人的な相互運用性検証を目的とした作業用メモ。
+## Porsche Connect API verification workflow
+Working notes for personal interoperability testing with my own vehicle and my own Porsche ID account.
 
-### 役割分担
-- **jadx（APKデコンパイル）= ホスト側で実行。** Java 製ツールなので `brew install jadx`（Mac）等で入れ、出力はテキストなのでコンテナからも読める。
-- **pyporscheconnectapi（送信テスト）= コンテナ内で実行。** 再現性のため `requirements.txt` に含めてある。
+### Who runs what
+- **jadx (APK decompilation) runs on the host.** It is a Java tool; install it with `brew install jadx` (Mac) or similar. Its output is text, so the container can read it too.
+- **pyporscheconnectapi (send tests) runs in the container.** It is in `requirements.txt` for reproducibility.
 
-### 秘密情報・解析対象の置き場（いずれも .gitignore 済み。絶対にコミットしない）
-- `data/session.json` … Porsche ログイントークン。**表示・外部送信禁止、自分のマシン内でのみ扱う。**
-- `apk/` … 解析対象の `*.apkm` / `*.apk`。
-- `out/` … jadx のデコンパイル出力。
+### Where secrets and analysis targets go (all in .gitignore; never commit them)
+- `data/session.json` … Porsche login tokens. **Never display or send them anywhere; handle them only on your own machine.**
+- `apk/` … the `*.apkm` / `*.apk` being analysed.
+- `out/` … jadx decompilation output.
 
-### 手順の概略
+### Outline of the steps
 ```bash
-# 1) ホスト側で APK をデコンパイル（例）
+# 1) decompile the APK on the host (example)
 jadx -d out/jadx apk/com.porsche.one_*.apkm
 
-# 2) コンテナを起動して送信テスト
+# 2) start the container and run send tests
 make up
 make shell
-# コンテナ内: data/session.json を使って pyporscheconnectapi で読み取り→（明示の許可後に）送信
+# inside the container: read with pyporscheconnectapi using data/session.json → send (only after explicit permission)
 ```
 
-> 注意: `_send_command` 系はアカウントに**書き込む**。送信は毎回ペイロードを確認し、本人の明示的な許可を得てから。破壊的・不可逆な操作は送らない。リバースエンジニアリングは Porsche の規約に抵触する可能性があり、対象は自分の車両・アカウントに限る。
+> Note: the `_send_command` family **writes** to the account. Review the payload every time and send only with the owner's explicit permission. Never send destructive or irreversible operations. Reverse engineering may conflict with Porsche's terms; limit it to your own vehicle and account.

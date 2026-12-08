@@ -1,141 +1,142 @@
-# 設計メモ（目的・アーキテクチャ・意思決定・次の一手）
+# Design notes (goal, architecture, decisions, next steps)
 
-> **現状（2026-12-08）**: 目的は達成済み。MCP サーバは別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) に実装し、Cloud Run 上で claude.ai のカスタムコネクタとして動いている。CarPlay の Claude 音声モードから実車ナビへの送信まで確認した。確定事項と残る疑問は [FINDINGS](FINDINGS.md) 冒頭の「まずここを読む」を参照。本ファイルの設計は当初案で、実装との差分は下の「実装での変更点」にまとめた。
+**English** | [日本語](DESIGN.ja.md)
 
-## 目的（最終ゴール）
+> **Status (2026-12-08)**: the goal is achieved. The MCP server is implemented in the separate repository [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) and runs on Cloud Run as a claude.ai custom connector. Sending to the real car's navigation from the Claude voice mode on CarPlay has been confirmed. For what is confirmed and what is still open, see "Start here" at the top of [FINDINGS](FINDINGS.md). The design below is the original plan; the differences from the implementation are summarised in "What changed in the implementation" further down.
 
-Claude との会話中に **ルート作成・充電プランを作り、それを自分の Porsche（Taycan）のナビに送る**。
-そのために Python の API を **Google Cloud 上でホストし、MCP サーバとして動かす**。Claude から
-ルート/目的地を自分の車へ送れるようにする。
+## Goal
 
-## 確定した方針（ユーザー選択）
+During a conversation with Claude, **create a route with a charging plan and send it to my own Porsche (Taycan)'s navigation**.
+To do that, **host a Python API on Google Cloud and run it as an MCP server**, so Claude can send routes and destinations to my car.
 
-- **ホスティング: Google Cloud Run**（常時起動の HTTP エンドポイントが必要なリモート MCP に最適。Secret Manager でトークン管理、scale-to-zero で低コスト）。
-- **ルート計算: Porsche 純正 `ROUTE_CALCULATE`**（サーバ側で充電ストップ込みEVルートを計算。追加の外部ルーティングAPI不要）。
-- **最初のマイルストーン: 実機で送信コマンドを検証**（どのコマンドでナビに反映されるかを1回テスト送信して特定）。
+## Decisions (chosen by the user)
 
-## アーキテクチャ
+- **Hosting: Google Cloud Run** (ideal for a remote MCP that needs an always-reachable HTTP endpoint; tokens in Secret Manager; scale-to-zero keeps it cheap).
+- **Route calculation: Porsche's own `ROUTE_CALCULATE`** (the server calculates an EV route with charging stops; no extra routing API needed).
+- **First milestone: verify the send command on the real car** (find out with one test send which command makes it appear on the navigation).
+
+## Architecture
 
 ```mermaid
 flowchart TB
-    U["ユーザー"] --> C["Claude（会話）"]
+    U["User"] --> C["Claude (chat)"]
     C -- "MCP (HTTP/SSE)" --> M
 
-    subgraph CR["Cloud Run: Python MCP サーバ"]
+    subgraph CR["Cloud Run: Python MCP server"]
         direction TB
-        M["MCP ツール層"]
+        M["MCP tool layer"]
         M --> T1["search_destination(text)"]
         M --> T2["search_chargers(area/route)"]
         M --> T3["plan_route(start, dest, minSoC)"]
         M --> T4["send_to_car(mode)"]
-        A["payload 組立（決定的）"]
+        A["payload building (deterministic)"]
         T3 --> A
         T4 --> A
         SEC[("Secret Manager<br/>refresh token")] --> M
     end
 
-    T1 -- "POI検索" --> P
+    T1 -- "POI search" --> P
     T2 -- "chargepoint" --> P
     A -- "ROUTE_CALCULATE →<br/>GUIDANCE_START" --> P
-    P["Porsche API<br/>api.ppa.porsche.com/app"] --> CAR["Taycan のナビ"]
+    P["Porsche API<br/>api.ppa.porsche.com/app"] --> CAR["Taycan navigation"]
 ```
 
-> Claude は意図を渡して候補から選ぶだけ。解決（ジオコーディング/充電器ID）と payload 組立は MCP サーバが Porsche API 由来の値で決定的に行う。
+> Claude only passes intent and picks from candidates. Resolution (geocoding / charger IDs) and payload building are done deterministically by the MCP server, using values from the Porsche API.
 
-### 役割分担（重要な原則）
-- **Claude は「意図」を渡し、候補から選ぶだけ。** payload の ID・座標を**捏造しない**。
-- **MCP サーバが「解決＋組立」を担う。** ジオコーディングも充電器IDも Porsche API から取得し、
-  リバース済みの payload スキーマ（`docs/FINDINGS.md`）を型付き関数で決定的に組み立てる。
-- 理由: Porsche 由来の ID（`vwPoiReference`/`chargingParkUuid`）が payload とそのまま噛み合う／認証が1本で済む／外部APIキー不要。
+### Division of roles (key principle)
+- **Claude passes "intent" and picks from candidates, nothing more.** It never **invents** IDs or coordinates for the payload.
+- **The MCP server does "resolution + building".** It gets geocoding and charger IDs from the Porsche API and builds the
+  reverse-engineered payload schema (`docs/FINDINGS.md`) deterministically with typed functions.
+- Why: Porsche-issued IDs (`vwPoiReference` / `chargingParkUuid`) fit the payload directly, one authentication is enough, and no external API key is needed.
 
-### 2つのモード
-1. **座標＋SoC → 充電はサーバ自動**（素直・まず実装）: 目的地名→ジオコーディング→`ROUTE_CALCULATE`（min SoC 指定）。充電計画は Porsche 任せ。
-2. **特定充電器を明示指定**: POI/充電器検索でID取得 → `chargingParkID`/`chargingParkId` に入れて `ROUTE_CALCULATE`。
+### Two modes
+1. **Coordinates + SoC → charging planned by the server** (simple; implement first): destination name → geocoding → `ROUTE_CALCULATE` (with min SoC). Porsche plans the charging.
+2. **Pin specific chargers**: get IDs from POI / charger search → put them in `chargingParkID` / `chargingParkId` → `ROUTE_CALCULATE`.
 
-### 送信フロー（例: ルート作成 → 車に送る）
+### Send flow (example: create a route → send it to the car)
 
 ```mermaid
 sequenceDiagram
-    actor User as ユーザー
+    actor User
     participant Claude
     participant MCP as MCP (Cloud Run)
     participant Porsche as Porsche API
     participant Car as Taycan
 
-    User->>Claude: 「○○へ、到着時30%、急速充電優先」
-    Claude->>MCP: search_destination("○○")
+    User->>Claude: "To X, 30% on arrival, prefer fast charging"
+    Claude->>MCP: search_destination("X")
     MCP->>Porsche: POST /poi-search/.../pois/search
-    Porsche-->>MCP: 候補 [name, lat/lng, vwPoiReference]
-    MCP-->>Claude: 候補リスト
+    Porsche-->>MCP: candidates [name, lat/lng, vwPoiReference]
+    MCP-->>Claude: candidate list
     Claude->>MCP: plan_route(start, dest, minSoC=30)
     MCP->>Porsche: POST /commands (ROUTE_CALCULATE)
-    Porsche-->>MCP: routes + 充電ストップ(ID付き)
-    MCP-->>Claude: ルート要約（充電/所要時間）
-    Claude->>User: ルート提示して確認
-    User->>Claude: 送信OK
+    Porsche-->>MCP: routes + charging stops (with IDs)
+    MCP-->>Claude: route summary (charging / duration)
+    Claude->>User: present the route and confirm
+    User->>Claude: OK to send
     Claude->>MCP: send_to_car(dest/route)
     MCP->>Porsche: POST /commands (ROUTE_CALCULATE)
     MCP->>Porsche: POST /commands (GUIDANCE_START)
-    Porsche->>Car: ナビに反映
-    Porsche-->>MCP: PERFORMED（同期応答）
-    MCP-->>Claude: 送信完了
+    Porsche->>Car: shown on the navigation
+    Porsche-->>MCP: PERFORMED (synchronous response)
+    MCP-->>Claude: sent
 ```
 
-### コマンド送信の内部（非同期型のコマンド）
+### Inside a command send (asynchronous commands)
 
-> ナビ系の `ROUTE_CALCULATE` / `GUIDANCE_START` は同期応答（`result:"PERFORMED"`）で、ポーリングは不要（FINDINGS §10, §13.5）。下図は `ACCEPTED` を返すコマンドの場合。
+> The navigation commands `ROUTE_CALCULATE` / `GUIDANCE_START` respond synchronously (`result:"PERFORMED"`); no polling is needed (FINDINGS §10, §13.5). The diagram below is for commands that return `ACCEPTED`.
 
 ```mermaid
 sequenceDiagram
-    participant MCP as MCP サーバ
+    participant MCP as MCP server
     participant API as Porsche API
 
     MCP->>API: POST /app/connect/v1/vehicles/{VIN}/commands<br/>{ key, payload }
     API-->>MCP: { status: { id, result: ACCEPTED } }
-    loop 完了まで
+    loop until done
         MCP->>API: GET /commands/{id}
-        API-->>MCP: status（IN_PROGRESS / SUCCESS / ERROR）
+        API-->>MCP: status (IN_PROGRESS / SUCCESS / ERROR)
     end
 ```
 
-### 認証（クラウド）
-- ログイン（email+password＋CAPTCHA）は **一度だけユーザーが実行**（Claude は password/CAPTCHA を扱わない）。
-- 得た **refresh token を Cloud の Secret Manager に保存** → サービスは以後それで自動更新。
-- MCP エンドポイント自体にも認証を掛ける（公開しない）。
+### Authentication (cloud)
+- Login (email + password + CAPTCHA) is **done once by the user** (Claude never handles the password or CAPTCHA).
+- **Store the resulting refresh token in Cloud Secret Manager** → the service refreshes with it from then on.
+- Put authentication on the MCP endpoint itself too (don't leave it open).
 
-## 実装メモ
+## Implementation notes
 
-- ベースは `pyporscheconnectapi`（新API対応、コマンド送信実装あり）。
-- **未実装を自前で足す**: `ROUTE_CALCULATE` 送信、`DESTINATIONS_EDIT` 送信、POI検索、chargepoint 検索は
-  `connection.get/post` で該当パスを叩くラッパを追加（`docs/FINDINGS.md` の仕様どおり）。
-- MCP は Python の MCP SDK で実装し、streamable HTTP で Cloud Run に載せる。
+- Built on `pyporscheconnectapi` (supports the new API and has command sending).
+- **Add what is missing ourselves**: `ROUTE_CALCULATE` sending, `DESTINATIONS_EDIT` sending, POI search and chargepoint search are
+  wrappers that call the paths with `connection.get/post` (as specified in `docs/FINDINGS.md`).
+- The MCP server uses the Python MCP SDK and runs on Cloud Run over streamable HTTP.
 
-## 安全上の扱い
+## Safety
 
-- 車への送信は**外向き操作**。送信前に内容（JSON）を提示して**都度確認**する（`send_route.py` は既定 dry-run）。
-- トークン類（`porsche.session`, `porsche_captcha.html`, `out/`）は `.gitignore` 済み。VIN 等の個人情報は
-  コミットするドキュメントに書かない。
+- Sending to the car is an **outward-facing action**. Show the content (JSON) and **confirm every time** before sending (`send_route.py` is dry-run by default).
+- Token files (`porsche.session`, `porsche_captcha.html`, `out/`) are in `.gitignore`. Personal information such as VINs is never
+  written in committed documents.
 
-## 実装での変更点（当初案との差分）
+## What changed in the implementation (vs. the original plan)
 
-- **送信コマンド**: 当初は `DESTINATIONS_EDIT` を想定していたが、ナビに案内させるのは `ROUTE_CALCULATE` → `GUIDANCE_START`（FINDINGS §13）。`DESTINATIONS_EDIT` は保存済み目的地の編集にすぎない。
-- **目的地の解決**: Porsche の POI 検索は地名を扱えない（FINDINGS §9.2）。地名と座標の住所解決には外部ジオコーダ（Nominatim）を使う。最終目的地の住所トークンが空だと `GUIDANCE_START` が 424 になるため、この解決は必須（FINDINGS §13.6）。
-- **MCP エンドポイントの認証**: claude.ai のカスタムコネクタは Cloud Run の IAM 認証を通れない。そのため Cloud Run は未認証の呼び出しを受け付け、サーバ内に所有者専用の OAuth を実装した（FINDINGS §14.3）。
-- **送信の安全策**: dry-run が既定。dry-run の結果を読み上げ、ユーザが口頭で了承したら、`plan_token` を付けて送る。
-- **トークン**: Porsche の refresh token は更新のたびに入れ替わるため、保存先（ローカルファイル／Secret Manager）へ書き戻す。
+- **Send command**: the plan assumed `DESTINATIONS_EDIT`, but what makes the navigation guide you is `ROUTE_CALCULATE` → `GUIDANCE_START` (FINDINGS §13). `DESTINATIONS_EDIT` only edits saved destinations.
+- **Destination resolution**: Porsche's POI search cannot handle place names (FINDINGS §9.2). Place names and the address for coordinates are resolved with an external geocoder (Nominatim). This resolution is mandatory, because `GUIDANCE_START` returns 424 when the final destination's address tokens are empty (FINDINGS §13.6).
+- **Authentication of the MCP endpoint**: claude.ai custom connectors cannot pass Cloud Run's IAM authentication. So Cloud Run accepts unauthenticated requests and the server implements owner-only OAuth itself (FINDINGS §14.3).
+- **Send safety**: dry-run by default. The dry-run result is read aloud, and only after the user agrees out loud is it sent with the `plan_token`.
+- **Tokens**: Porsche's refresh token changes on every refresh, so it is written back to where it is stored (local file / Secret Manager).
 
-## 現状
+## Status
 
-**済**: APK 解析、ライブでの capability・POI 検索・`ROUTE_CALCULATE`・`GUIDANCE_START` の確認、MCP サーバの実装（別リポ）、Cloud Run へのデプロイ、claude.ai コネクタの登録。iPhone / CarPlay の音声モードから、実車ナビへの送信と実際のナビゲーションまで確認した。
+**Done**: APK analysis; live checks of capabilities, POI search, `ROUTE_CALCULATE` and `GUIDANCE_START`; the MCP server (separate repository); deployment to Cloud Run; registration as a claude.ai connector. From the voice mode on iPhone / CarPlay, sending to the real car's navigation and actually navigating there are confirmed.
 
-## 未解決・要確認
+## Open questions
 
-- 長距離ルートで、充電ストップが PCM に経由地として表示されるか。
-- `guidanceDestinations[]` の件数上限。
-- Cloud Run 上で、Porsche トークンの更新が Secret Manager に書き戻されるか。
-- `avoid` / `sectionTypes` / `preferredMSPs` が取り得る具体値（enum）。
+- Whether, on a long route, the charging stops appear on the PCM as waypoints.
+- The maximum number of `guidanceDestinations[]`.
+- Whether, on Cloud Run, a refreshed Porsche token is written back to Secret Manager.
+- The concrete values (enums) `avoid` / `sectionTypes` / `preferredMSPs` accept.
 
-解決済み（当初の疑問）:
-- POI 検索の正確なリクエスト本文 → FINDINGS §9.1（地理クエリのみ、`orderByDistance` は不可）。
-- `DESTINATIONS_EDIT` の `snapshotId` の取得元 → `GET …?mf=DESTINATIONS` の `measurements[0].value.snapshotId`（FINDINGS §12.2）。
-- `ROUTE_CALCULATE` の結果がナビに出るか → 出ない。`GUIDANCE_START` が要る（FINDINGS §10, §13）。
+Resolved (original questions):
+- The exact request body of POI search → FINDINGS §9.1 (geographic queries only; `orderByDistance` is rejected).
+- Where `DESTINATIONS_EDIT`'s `snapshotId` comes from → `measurements[0].value.snapshotId` of `GET …?mf=DESTINATIONS` (FINDINGS §12.2).
+- Whether the `ROUTE_CALCULATE` result appears on the navigation → it doesn't; `GUIDANCE_START` is needed (FINDINGS §10, §13).
