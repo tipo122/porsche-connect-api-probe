@@ -1,21 +1,29 @@
-# ROUTE_CALCULATE API ペイロード構造
+# ROUTE_CALCULATE API payload structure
 
-- 解析対象: `com.porsche.one` v21.26.48（APKMirror `.apkm` の `base.apk`）
-- 逆コンパイル: jadx 1.5.7 → `~/apk/porsche-one-21.26.48/out/`
-- 直列化: kotlinx.serialization（`@Serializable`）
-- バックエンド: `https://api.ppa.porsche.com`（pre: `api.pre.ppa.porsche.com`）経由の PAF (Porsche App Framework) 車両コマンド
+**English** | [日本語](ROUTE_CALCULATE.ja.md)
 
-関連クラス（`de/porsche/app/api/connect/vehicledata/model/`）:
-`CommandType`（`ROUTE_CALCULATE` を含む enum）, `RouteCalculateCommand`（外側エンベロープ）, `RouteCalculationCommandPayload`（本体）, `Waypoint`, `Locations`, `Point`, `ChargingDestination`, `SpinHash`。
+> **Verified live since this was written (see [FINDINGS](FINDINGS.md) §10, §13.5):**
+> - On the wire the envelope key is **`"key"`**, not `"type"`: `{"key": "ROUTE_CALCULATE", "payload": {...}}`.
+> - Although every field is optional in the schema, the backend **requires `currentChargeInSoC` and `minChargeAtDestinationInSoC` / `minChargeAtChargingStopsInSoC`**; without them it returns 400 `45F01`.
+> - The response is synchronous (`result: "PERFORMED"`), and the route is **not** shown on the car's navigation. Sending to the car is `GUIDANCE_START`.
+> - `chargingParkID` is Porsche's charging-park UUID (from the `ROUTE_CALCULATE` response or POI search), and `waypointType` is `"chargingWaypoint"` / `"stopover"`. The example at the bottom is a schema illustration, not a captured request.
+
+- Target: `com.porsche.one` v21.26.48 (`base.apk` inside the APKMirror `.apkm`)
+- Decompilation: jadx 1.5.7 → `~/apk/porsche-one-21.26.48/out/`
+- Serialization: kotlinx.serialization (`@Serializable`)
+- Backend: PAF (Porsche App Framework) vehicle commands via `https://api.ppa.porsche.com` (pre: `api.pre.ppa.porsche.com`)
+
+Related classes (`de/porsche/app/api/connect/vehicledata/model/`):
+`CommandType` (enum including `ROUTE_CALCULATE`), `RouteCalculateCommand` (outer envelope), `RouteCalculationCommandPayload` (body), `Waypoint`, `Locations`, `Point`, `ChargingDestination`, `SpinHash`.
 
 ---
 
-## 外側エンベロープ `RouteCalculateCommand`
+## Outer envelope `RouteCalculateCommand`
 
-| JSON キー | 型 | 必須 | 備考 |
+| JSON key | Type | Required | Notes |
 |---|---|---|---|
-| `payload` | RouteCalculationCommandPayload | ✔ 必須 | 下記 |
-| `type` | String | 任意 | 既定値 `"ROUTE_CALCULATE"` |
+| `payload` | RouteCalculationCommandPayload | ✔ required | below |
+| `type` | String | optional | default `"ROUTE_CALCULATE"` (sent as `key` on the wire) |
 
 ```json
 {
@@ -26,106 +34,104 @@
 
 ---
 
-## 本体 `payload`（全20フィールド・すべて任意）
+## Body `payload` (20 fields, all optional in the schema)
 
-| JSON キー | 型 | 既定 | 内容 |
+| JSON key | Type | Default | Meaning |
 |---|---|---|---|
-| `spin` | SpinHash | null | S-PIN ハッシュ（下記） |
-| `additionalWaypoints` | Waypoint[] | `[]` | 経由地 |
-| `alternativeRoutePaths` | Int | null | 代替ルート数 |
-| `arriveAt` | String | null | 到着希望時刻（ISO8601想定） |
-| `avoid` | String[] | `[]` | 回避条件（有料道路など） |
-| `chargingDestination` | ChargingDestination | null | 充電目的地 |
-| `chargingStopsStrategy` | String | null | 充電停止戦略 |
-| `currentChargeInSoC` | Int | null | 現在のバッテリー残量 [%] |
-| `departAt` | String | null | 出発希望時刻 |
-| `locations` | Locations | null | 出発地/目的地（下記） |
-| `minChargeAtChargingStopsInSoC` | Int | null | 充電ストップ時の最低SoC [%] |
-| `minChargeAtDestinationInSoC` | Int | null | 目的地到着時の最低SoC [%] |
-| `nearbyServices` | String[] | `[]` | 付近サービス |
-| `preferredMSPs` | String[] | `[]` | 優先 MSP（充電事業者） |
-| `preferredPlugAndChargeProviders` | String[] | `[]` | 優先 Plug&Charge 事業者 |
-| `sectionTypes` | String[] | `[]` | 区間タイプ |
-| `traffic` | Boolean | null | 渋滞考慮 |
-| `vehicleHasElectricTollCollectionTransponder` | String | null | ETC トランスポンダ有無 |
-| `vehicleHasPlugAdapter` | Boolean | `false` | プラグアダプタ有無 |
-| `vin` | String | null | 車両VIN |
+| `spin` | SpinHash | null | S-PIN hash (below) |
+| `additionalWaypoints` | Waypoint[] | `[]` | Waypoints |
+| `alternativeRoutePaths` | Int | null | Number of alternative routes |
+| `arriveAt` | String | null | Desired arrival time (presumably ISO 8601) |
+| `avoid` | String[] | `[]` | Things to avoid (toll roads, etc.) |
+| `chargingDestination` | ChargingDestination | null | Charging destination |
+| `chargingStopsStrategy` | String | null | Charging stop strategy |
+| `currentChargeInSoC` | Int | null | Current battery level [%] (**required by the backend**) |
+| `departAt` | String | null | Desired departure time |
+| `locations` | Locations | null | Start / destination (below) |
+| `minChargeAtChargingStopsInSoC` | Int | null | Minimum SoC at charging stops [%] |
+| `minChargeAtDestinationInSoC` | Int | null | Minimum SoC on arrival [%] |
+| `nearbyServices` | String[] | `[]` | Nearby services |
+| `preferredMSPs` | String[] | `[]` | Preferred MSPs (charging providers) |
+| `preferredPlugAndChargeProviders` | String[] | `[]` | Preferred Plug&Charge providers |
+| `sectionTypes` | String[] | `[]` | Section types |
+| `traffic` | Boolean | null | Consider traffic |
+| `vehicleHasElectricTollCollectionTransponder` | String | null | Whether an electronic toll transponder is fitted |
+| `vehicleHasPlugAdapter` | Boolean | `false` | Whether a plug adapter is available |
+| `vin` | String | null | Vehicle VIN |
 
-> すべて `encodeDefaults` 対象のため、既定値と同じフィールドは JSON に出力されない場合があります。
+> Because of `encodeDefaults`, fields equal to their default may be omitted from the JSON.
 
 ---
 
-## ネストした型
+## Nested types
 
 ### `Locations`
-| キー | 型 |
+| Key | Type |
 |---|---|
 | `start` | Point |
 | `destination` | Point |
 
 ### `Point`
-| キー | 型 |
+| Key | Type |
 |---|---|
 | `latitude` | Double |
 | `longitude` | Double |
 
-### `Waypoint`（`additionalWaypoints[]` の要素）
-| キー | 型 | 必須 |
+### `Waypoint` (element of `additionalWaypoints[]`)
+| Key | Type | Required |
 |---|---|---|
 | `waypoint` | Point | ✔ |
-| `chargingParkID` | String | null許容 |
+| `chargingParkID` | String | nullable |
 | `waypointType` | String | ✔ |
 | `pauseTimeInSeconds` | Int | ✔ |
 
 ### `ChargingDestination`
-| キー | 型 |
+| Key | Type |
 |---|---|
 | `chargingParkId` | String |
 
 ### `SpinHash`
-| キー | 型 |
+| Key | Type |
 |---|---|
 | `hash` | String |
 | `challenge` | String |
 
 ---
 
-## 送信リクエストの組み立て（`domain/connect/routecalculation/service/i.java`）
+## Building the request (`domain/connect/routecalculation/service/i.java`)
 
-`RouteCalculationParameters` を上記 payload にマッピングし、
-`RouteCalculateCommand` を生成 → PAF の車両コマンドチャネル
-（`de.porsche.mobile.paf.service.vehicle.core`）で送信。
-応答 DTO は `RouteCalculationCommandResultDto` / `...ResultDataDto`。
+Maps `RouteCalculationParameters` onto the payload above, creates a `RouteCalculateCommand`, and sends it through PAF's vehicle
+command channel (`de.porsche.mobile.paf.service.vehicle.core`).
+The response DTOs are `RouteCalculationCommandResultDto` / `...ResultDataDto`.
 
-### 送信エンドポイント（特定済み）
+### Send endpoint (identified)
 
-`de.porsche.mobile.paf.service.vehicle.network.u.b()` で ktor リクエストを構築:
+`de.porsche.mobile.paf.service.vehicle.network.u.b()` builds the ktor request:
 
 ```
 POST /v1/vehicles/{VIN}/commands
-Body: RouteCalculateCommand の JSON（Content-Type: application/json）
+Body: RouteCalculateCommand as JSON (Content-Type: application/json)
 ```
 
-ベース URL は `connect/common/util/b.java` などの DI で環境別に設定（`defaultRequest`）:
+The base URL is set per environment by DI in `connect/common/util/b.java` and others (`defaultRequest`):
 
-| 環境 | 完全な URL |
+| Environment | Full URL |
 |---|---|
-| 本番 | `https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` |
+| production | `https://api.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` |
 | pre | `https://api.pre.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` |
 | staging | `https://api.staging.ppa.porsche.com/app/connect/v1/vehicles/{VIN}/commands` |
 
-**付随ヘッダ**（DI の `defaultRequest` + インターセプタで付与）:
-- `apikey` / `X-API-KEY: app-<キー>`
-- `Authorization: Bearer <OAuthトークン>`（`HttpSend` インターセプタ）
-- `User-Agent`、クライアントID ヘッダ（`g.a()`）
+**Accompanying headers** (added by DI `defaultRequest` and interceptors):
+- `apikey` / `X-API-KEY: app-<key>`
+- `Authorization: Bearer <OAuth token>` (`HttpSend` interceptor)
+- `User-Agent`, client-ID header (`g.a()`)
 
-> `{VIN}` はパスに入り、ボディ内の `payload.vin` とは別。
-> `POI_SEND_TO_CAR` など他コマンドも同じ `/v1/vehicles/{VIN}/commands` に
-> `type` 違いで POST される共通エンドポイントです。
+> `{VIN}` goes in the path, separately from `payload.vin` in the body.
+> Other commands such as `POI_SEND_TO_CAR` are POSTed to the same `/v1/vehicles/{VIN}/commands` endpoint with a different `type`.
 
 ---
 
-## 組み立て JSON の例
+## Example JSON (schema illustration)
 
 ```json
 {
