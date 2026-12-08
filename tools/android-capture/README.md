@@ -39,7 +39,7 @@ The unpinning scripts ([HTTP Toolkit frida-interception-and-unpinning](https://g
 
 ```bash
 cd tools/android-capture
-./setup.sh      # first time only: prepares the SDK, AVD, frida-server, venv, CA and scripts
+./setup.sh      # first time only: prepares the SDK, AVD, frida-server, CA and scripts
 ./up.sh         # starts the emulator + frida-server + mitmdump (proxy OFF)
 ```
 

@@ -41,7 +41,7 @@ My Porsche アプリ（`com.porsche.one`）を Android エミュレータで動�
 
 ```bash
 cd tools/android-capture
-./setup.sh      # 初回のみ: SDK/AVD/frida-server/venv/CA/スクリプト一式を用意
+./setup.sh      # 初回のみ: SDK/AVD/frida-server/CA/スクリプト一式を用意
 ./up.sh         # エミュレータ + frida-server + mitmdump 起動（プロキシ OFF）
 ```
 
