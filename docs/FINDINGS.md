@@ -5,6 +5,33 @@
 > 補助: Python ライブラリ `pyporscheconnectapi`（`cjne/pyporscheconnectapi`, PyPI v0.2.11）。
 > ※本ファイルは解析記録。個人情報（VIN 等）は記載しない。
 
+## まずここを読む: 現在わかっていること（2026-12-08 時点）
+
+**結論**: Claude との会話から EV 充電プラン込みのルートを作り、実車 Taycan の PCM ナビへ送ることは**実現済み**。iPhone / CarPlay の Claude 音声モードから会話だけで、状態の読み取り → ルート計画 → 口頭確認 → 実車ナビへの送信 → 実際のナビゲーションまで動いた。実装は別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp)（MCP サーバ。Cloud Run 上で OAuth 付きの claude.ai カスタムコネクタとして稼働）。運用で分かったことは §14。
+
+### 確定している事項
+
+| 項目 | 結論 | 詳細 |
+|---|---|---|
+| 車へのルート送信 | `ROUTE_CALCULATE` → `GUIDANCE_START` の 2 本連続。どちらも `POST …/vehicles/{VIN}/commands`、同期応答で `result:"PERFORMED"` | §13.4, §13.5 |
+| `ROUTE_CALCULATE` | 計算してプランを返すだけで、ナビには出ない。`currentChargeInSoC` と `minChargeAtDestinationInSoC` / `minChargeAtChargingStopsInSoC` が無いと 400 `45F01` | §10, §13.5 |
+| `GUIDANCE_START` の 424 | 原因は 2 つ: (1) 先行する `ROUTE_CALCULATE` が無い、(2) 最終目的地の住所トークン（city/street/postCode/state/country/countryCode）が空。住所完備＋`isUserCreated:true` で成功する | §13.5, §13.6 |
+| PCM への反映 | 送ったルートが PCM ナビに出て、そのまま実走行できる | §13.3, §14 |
+| 地名 → 座標 | Porsche API ではできない（アプリは Google Places に委譲）。外部ジオコーダ（Nominatim）で座標と住所トークンを得れば送信できる | §9.2, §14 |
+| 充電 POI 検索 | `POST …/pois/search` の perimeter / path が使える。`orderByDistance` を付けると 400 `10_00`。各 POI に構造化住所 `location.address` がある | §9.1, §14 |
+| `DESTINATIONS_EDIT` | 目的地メモリ（保存済み目的地）の追加・編集で、ルート送信ではない。新規は `uuid` を省く | §12.2 |
+| `POI_SEND_TO_CAR` | この Taycan では `NOT_SUPPORTED`。使わない | §8 |
+| 認証トークン | refresh token は更新のたびに入れ替わる。使ったら保存先へ書き戻さないと次回失敗する | §14 |
+
+### まだ確認できていないこと
+
+- 長距離ルートで、充電ストップが PCM に経由地として表示されるか（ルート自体の反映は確認済み）。
+- `guidanceDestinations[]` の件数上限。
+- Cloud Run 上で、更新された Porsche トークンが Secret Manager に新バージョンとして書き戻されるか（ローカルのファイルへの書き戻しは確認済み）。
+- 最終目的地の住所トークンを、Porsche POI DB の最寄り充電器の住所で埋めた場合に `GUIDANCE_START` が通るか（MCP サーバは Nominatim を優先し、これは失敗時のフォールバックのみ）。
+- `CS_DESTINATION_SYNC` を単独で送ったときの 400 `10_01` の原因。`DESTINATIONS_DELETE` のライブ実行。
+- `avoid` / `sectionTypes` / `preferredMSPs` に入れられる具体的な値。
+
 ## 0. 前提: 新旧2つのアプリ / API
 
 | | 旧 | 新（本プロジェクトの対象） |
@@ -68,7 +95,9 @@ payload（全20フィールド・すべて任意、kotlinx.serialization）:
 
 ## 4. 目的地をナビに送る = DESTINATIONS_EDIT
 
-アプリの「車に送る」ボタンは `POI_SEND_TO_CAR` ではなく **`DESTINATIONS_EDIT`** を使う
+> **訂正（§13 で確定）**: 多拠点ルートの「車に送信」は `GUIDANCE_START` を使う。`DESTINATIONS_EDIT` は目的地メモリ（保存済み目的地の一覧）の編集で、ナビの案内は始めない。以下は目的地メモリ編集の記録として残す。
+
+目的地メモリの編集は `POI_SEND_TO_CAR` ではなく **`DESTINATIONS_EDIT`** を使う
 （実装: `de/porsche/app/domain/connect/destinationmemory/l.java`）。
 
 ```
@@ -82,7 +111,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
   - `isFromOnlineSearch`, `googleReference`, `vwPoiReference`
 - `snapshotId` は送信前に現在の目的地メモリから取得（楽観ロック用）。
 - 補助: `CS_DESTINATION_SYNC`（目的地メモリを車へ同期）。
-- → **名前付きで目的地をナビに出すのは `ROUTE_CALCULATE`（座標のみ）ではなく `DESTINATIONS_EDIT`。**
+- → 名前付きの目的地を保存するのは `DESTINATIONS_EDIT`。**ナビに案内させるのは `GUIDANCE_START`（§13）。**
 
 ## 5. 充電場所の明示指定
 
@@ -97,7 +126,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
 
 | 目的 | エンドポイント | 返り |
 |---|---|---|
-| 目的地検索(名前/住所→座標) | `POST …/app/poi-search/poi-api-porsche/v1/pois/search` | `PoiSearchResultItem`: name, 座標, `vwPoiReference`/`googleReference`, `chargingAvailability{status,availablePoints,totalPoints,maxPowerKw}` |
+| 充電 POI 検索（地理クエリのみ。名前/住所→座標はできない＝§9.2） | `POST …/app/poi-search/poi-api-porsche/v1/pois/search` | `PoiSearchResultItem`: name, 座標, `vwPoiReference`/`googleReference`, `chargingAvailability{status,availablePoints,totalPoints,maxPowerKw}` |
 | 充電器検索 | `…/app/…/chargepoint/v1/DE/de_DE/chargepoints/bysearchfilter` ほか `chargepointgeodatasummary`, `start/adHoc/` | 充電器詳細・ID・空き・出力 |
 | ルート＋充電計画 | `POST …/connect/v1/vehicles/{VIN}/commands`（ROUTE_CALCULATE） | ルート＋充電ストップ(ID付き) |
 
@@ -131,10 +160,11 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
   - クエリは厳格検証。未知パラメータは一律 `HTTP 400 errorCode 10_00`。既知: `poi_ids` / `data_source_ext_ids` / `data_source_names`（特定POIの取得）。
 - `POST …/v1/pois/search` … **地理クエリ（フリーテキスト無し）**。ボディ `PoiManagementGeoQueryBody`：
   - `{address?, path?, boundingBox?, perimeter?}` のいずれかを指定。
-  - `perimeter = {center:{lat,lon}, radius:<m>, includeRealRoadWeights?, orderByDistance?}` … **ライブ確認済み**。例: 東京駅(35.681236,139.767125) 半径3000m → `HTTP 200`・充電POI 112件（日本語名・座標・id 付き）。
+  - `perimeter = {center:{lat,lon}, radius:<m>, includeRealRoadWeights?, orderByDistance?}` … **ライブ確認済み**。ただし **`orderByDistance` を付けると HTTP 400 `errorCode 10_00`**（2026-12-07 確認。スキーマにはあるが受け付けない）。距離順が要るならクライアント側で並べ替える。例: 東京駅(35.681236,139.767125) 半径3000m → `HTTP 200`・充電POI 112件（日本語名・座標・id 付き）。
   - `boundingBox = {northEast:{lat,lon}, southWest:{lat,lon}, includeRealRoadWeights?, orderByDistance?}`。
   - `path = {coordinates:[{lat,lon}], searchDistance, includeRealRoadWeights?, includeRealRoadDetours?, orderByDistance?}`（ルート沿い充電検索）。
   - 取得した POI の `id`（UUID）が充電ウェイポイントの識別子になる（`ROUTE_CALCULATE` の `chargingParkID` 等へ）。
+  - 各 POI の `location.address` = `{country_code(小文字), street, number, zipcode, city, state, state_code, country, language_code}`。ライブで 30/30 件に入っていた。`GUIDANCE_START` の住所トークンにそのまま対応付けられる（§14）。
 - 認証は `/connect` と同じ: ヘッダ `User-Agent` / `X-Client-ID` / `Authorization: Bearer <token>`（別 apikey 不要で 200）。
 
 ### 9.2 地名テキスト検索 = Google Places 委譲（Porsche トークンでは叩けない）
@@ -144,7 +174,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
 ### 9.3 結論（オーケストレーションでの役割分担）
 - **充電スポットの解決** → Porsche `pois/search`（perimeter/path）をライブで叩いて実データ（id・座標・出力）を得る。捏造しない。
 - **目的地の地名解決** → ジオコーダ or ユーザ確認。
-- **送信** → `ROUTE_CALCULATE`（座標直指定）／必要に応じ `DESTINATIONS_EDIT`。dry-run → ユーザ確認 → 実送信。
+- **送信** → `ROUTE_CALCULATE` → `GUIDANCE_START`（§13.5）。dry-run → ユーザ確認 → 実送信。
 
 ## 10. ROUTE_CALCULATE の応答 — 「計算のみ」でプランを返す（ライブ検証済み・2026-12-06）
 
@@ -165,7 +195,7 @@ payload = { "spin": ..., "destinationEntry": {...}, "snapshotId": "<現在の目
 
 ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある（いずれも `…/commands` への `{key,payload}`）。**本物の車への書き込み**なので送信時は要・明示承認。
 
-> Porsche Charging Planner の多拠点送信は `GUIDANCE_START` を `POST …/commands` で呼ぶ（実機の復号通信で確定＝§13.4）。純正アプリの成功時は先に `ROUTE_CALCULATE`、続けて `GUIDANCE_START`＋`guidanceDestinations[]` を送り、応答 `result:"PERFORMED"`。§12.1 の直接試行（過去 payload）は HTTP 424。純正同等入力での API 結果と、PCM への経由地反映は未確認。
+> Porsche Charging Planner の多拠点送信は `GUIDANCE_START` を `POST …/commands` で呼ぶ（実機の復号通信で確定＝§13.4）。先に `ROUTE_CALCULATE`、続けて `GUIDANCE_START`＋`guidanceDestinations[]` を送り、応答 `result:"PERFORMED"`。API クライアントからの同じ手順での送信と PCM への反映も確認済み（§13.5, §13.6, §14）。
 
 - **`GUIDANCE_START`**（ルート案内を要求）。payload `GuidanceStartCommandPayload` = `{spin, guidanceDestinations[], expirationTime, routeOptions, evRouteOptions}`。
   - `routeOptions` = `{avoidTollRoads, avoidVignette, avoidMotorways, avoidFerries, avoidCarTrains, avoidSeasonallyLimited, preferHighPass, avoidHovLanes}`。
@@ -184,7 +214,7 @@ ROUTE_CALCULATE とは別に、実際に車へ反映するコマンドがある�
 ### 12.1 `GUIDANCE_START` の直接試行
 
 - 保存済み Home を流用した payload では **HTTP 424 / `errorCode 44H03`**。車がオンラインの状態と `tripPlaner` をオフにした構成でも同じ応答だった。
-- この応答の原因は未特定。車両 capability 一覧に `GUIDANCE_START` が無くても、純正アプリの多拠点送信ハンドラは目的地同期の状態で分岐する（§13.1）。
+- **原因は判明（§13.5）**: `GUIDANCE_START` を単発で送り、先行する `ROUTE_CALCULATE` が無かったため。純正アプリと同じく `ROUTE_CALCULATE` を先に送ると通る。目的地の住所トークンが空でも同じ 424 になる（§13.6）。
 
 ### 12.2 `DESTINATIONS_EDIT`（単一の目的地メモリ項目の追加・編集）
 実装 `domain/connect/destinationmemory/l.d()` が組むのは `DestinationEditCommand(DestinationEditCommandPayload(destinationEntry, snapshotId))`。
@@ -222,7 +252,7 @@ POST /connect/v1/vehicles/{VIN}/commands
 - 単位（Imperial/Metric）は §11 のとおり表示設定側。応答数値は常に SI。
 
 ### 12.6 検証後の残置物
-- テストで追加した目的地が 2件メモリに残存: `MCP TEST`(Las Vegas, 以前) と `MCP ROUTE TEST`(Las Vegas, 今回)。不要なら §12.4 の `DESTINATIONS_DELETE` で各 uuid を指定して削除する。
+- テストで追加した目的地 2 件（`MCP TEST` と `MCP ROUTE TEST`）が目的地メモリに残っている可能性がある（削除したという記録は無い）。不要なら §12.4 の `DESTINATIONS_DELETE` で各 uuid を指定して削除する。
 
 ## 13. 多拠点ルートの「車に送信」（APK解析と通信観測）
 
@@ -256,7 +286,8 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 
 - 過去の読み取り比較では、アプリ送信前後および再確認時に `DESTINATIONS` の snapshotId とエントリに追加・削除・順序変更が見られなかった。この観測で分かるのは、公開計測値に多拠点ルートが現れなかったこと。
 - **PCM 反映を実車で確認（2026-12-07）**：API クライアント（`send_guidance.py`）から住所解決済みの目的地（マンハッタンの The Met）を `GUIDANCE_START` で送ったところ、**実車の PCM ナビにルートが反映された**ことをユーザが確認。送信は目的地のみ（単一 `guidanceDestination`）＋`evRouteOptions.tripPlaner:true` で、充電 POI は埋め込んでいない。**ただし充電ストップが PCM 上に正しく出ていたかは断言できない**（ユーザの観察が曖昧なため未確定）。`tripPlaner:true` なら車側が充電計画を立てるはずだが、画面表示の確証は次回の実車確認で取る。詳細は §13.6。
-- `GUIDANCE_START` が送信コマンドであることは、§13.4 の復号観測で**通信レベルで直接確認済み**（本文の `"key":"GUIDANCE_START"`、応答 `result:"PERFORMED"`）。API クライアントから過去の payload を送った直接試行は 424（§12.1）で、純正アプリと同等入力での API 結果は未確認だが、成功時 payload の構造は §13.4 で判明した。
+- `GUIDANCE_START` が送信コマンドであることは、§13.4 の復号観測で**通信レベルで直接確認済み**（本文の `"key":"GUIDANCE_START"`、応答 `result:"PERFORMED"`）。API クライアントからの送信も §13.5 で成功し、§12.1 の 424 の原因も判明した。
+- **その後の実使用（2026-12-07〜08、§14）**: MCP サーバ経由で、iPhone / CarPlay の Claude 音声モードから送った目的地が PCM に届き、そのまま実際にナビゲーションできた。残る未確認は、長距離ルートで充電ストップが経由地として PCM に表示されるかだけ。
 
 ### 13.4 送信の復号観測（SSL 平文フック、2026-12-07・決定的）
 
@@ -293,7 +324,40 @@ Android 14 / arm64 のエミュレータで、エミュレータ内蔵のパケ�
 - `GUIDANCE_START` の capability は `isEnabled:true`、`connect:true` でも、目的地が未解決なら 424 になる（車両状態の問題ではない）。
 - **含意**：任意座標を目的地にするには、送信前に**住所解決（逆ジオコーディング）してトークンを埋める**必要がある。Porsche 自前 API は逆ジオコーディング不可（§9.2＝Google Places 委譲）なので、オーケストレータ側で外部ジオコーダ等を使って解決する。充電ストップ（entryType=POI）は `ROUTE_CALCULATE` 応答由来の住所が元から入るため問題ない。
 - **PCM 反映確認（一部）**：この住所解決済み The Met 送信（目的地のみ＋`tripPlaner:true`）は、実車の PCM ナビに**ルートが反映された**ことをユーザが確認（§13.3）。**充電ストップが画面に正しく出ていたかは断言できず未確定**。`guidanceDestinations` には充電 POI を明示埋め込みしていないので、出るとすれば車側トリッププランナーの自動生成。
-- **未確認**：(1) 充電ストップの PCM 表示の有無、(2) 多数ストップ（22 件）版が落ちたのも最終目的地が生座標だったためで `guidanceDestinations` の件数上限自体は未検証（なお目的地のみ＋`tripPlaner` で充電は車が計画する想定のため、実用上は充電 POI を多数埋める必要はなさそう）。
+- **未確認**：(1) 長距離ルートで充電ストップが PCM に表示されるか、(2) `guidanceDestinations` の件数上限（多数ストップ（22 件）版が落ちたのも最終目的地が生座標だったためで、件数上限そのものは試していない）。目的地のみ＋`tripPlaner` で充電は車が計画する想定のため、実用上は充電 POI を多数埋める必要はなさそう。
+- **外部ジオコーダでの解決は実証済み**：Nominatim の逆ジオコーディング・地名検索で埋めた住所トークンでの送信は、MCP サーバ経由で成功している（§14）。
+
+
+## 14. MCP サーバの実装・運用で分かったこと（2026-12-07〜08）
+
+本リポの知見をもとに、別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) で MCP サーバを実装し、実アカウント・実車で動かした。ここではそこで判明した API の挙動と運用上の事実をまとめる（実装の詳細はそちらの README）。
+
+### 14.1 構成と実績
+- ツール: `list_vehicles` / `vehicle_status` / `search_charging` / `resolve_destination` / `calculate_route`（`ROUTE_CALCULATE` のみ）/ `send_route_to_car`（`ROUTE_CALCULATE` → `GUIDANCE_START`）。送信は dry-run が既定で、dry-run が返した `plan_token` を付けて `confirm=true` にしたときだけ実車に送る。
+- 動かし方は 2 通り: ローカルの Docker（stdio）と、Cloud Run（streamable HTTP）。Cloud Run 版は claude.ai のカスタムコネクタとして登録している。
+- 実アカウントで全ツールが動作し、同じセッション内で何度呼んでも失敗しないことを確認。
+- iPhone / CarPlay の Claude 音声モードから、会話だけで次の操作ができることを実車で確認した:
+  - 車両状態（バッテリー・航続距離・位置）の読み取り。
+  - 目的地の住所解決 → 内容の読み上げ → 口頭で了承 → 実車ナビへの送信 → そのまま実際のナビゲーション。
+  - 会話での目的地の言い直し（例:「駐車場の方がいい」と言うだけで、駐車場の住所を解決し直して再送）。
+  - CarPlay の画面から開いての実使用。
+- Claude 音声モードからカスタムコネクタのツールを呼べることも、これで確認できた。
+
+### 14.2 API の挙動（新たに判明・訂正）
+- `pois/search` の perimeter に `orderByDistance` を付けると 400 `10_00`（§9.1 に追記）。
+- `pois/search` の各 POI は構造化住所 `location.address` を持つ。`country_code` は小文字なので、トークンにするときは大文字にする。
+- `ROUTE_CALCULATE` 応答の充電ストップ住所 `chargingParkLocation` は `city` / `street` / `postalCode` だけで、`state` / `country` は無い（地域によっては `street` に番地が含まれる）。それでも充電 POI エントリとしての送信は通る（§13.5）。
+- 車両 capability の生データ（`GET …/vehicles/{VIN}`）には、フル VIN のほか、出発タイマー（`DEPARTURES`）のジオフェンス座標なども入る。外部に返すときは必要な項目だけに絞る。
+- `GPS_LOCATION` の値は `"lat,lon"` の文字列と `direction`。BEV では `RANGE` は `NOT_SUPPORTED` で、航続距離は `E_RANGE` を使う。
+- 送信前に住所を解決するときの注意:
+  - Nominatim は、日本語表記の海外地名ではヒットしないことがある。現地語か英語に都市名を添えて検索する。
+  - 座標から逆ジオコーディングすると、建物内の店名を拾うことがある。目的地名は上書きできるようにしておく。
+
+### 14.3 認証・トークン運用
+- Porsche の refresh token は更新のたびに入れ替わる。更新後のトークンを保存先へ書き戻さないと、次回の起動で失敗する。ローカルのセッションファイルでは、書き戻されること（更新時刻と refresh token の変化）を確認した。
+- Cloud Run 版はトークンを Secret Manager に置き、更新時に新バージョンとして書き戻す実装。実際に書き戻されたかはまだ確認していない（初期バージョンのまま、1 時間以上経ってからの利用で確認する）。
+- claude.ai のカスタムコネクタは OAuth（Dynamic Client Registration＋PKCE、protected-resource metadata）を要求する。Cloud Run の IAM 認証は通れないため、サーバ側に所有者専用の OAuth を実装した（リダイレクト先は claude.ai のコールバックだけ許可、ログインは所有者のパスフレーズ）。
+- 公開リポなので、サービスの URL・GCP プロジェクト名・シークレットはこのリポにも MCP リポにも書かない。
 
 ## 検証用スクリプト（このリポジトリ）
 

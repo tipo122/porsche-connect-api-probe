@@ -1,5 +1,7 @@
 # 設計メモ（目的・アーキテクチャ・意思決定・次の一手）
 
+> **現状（2026-12-08）**: 目的は達成済み。MCP サーバは別リポ [porsche-connect-mcp](https://github.com/tipo122/porsche-connect-mcp) に実装し、Cloud Run 上で claude.ai のカスタムコネクタとして動いている。CarPlay の Claude 音声モードから実車ナビへの送信まで確認した。確定事項と残る疑問は [FINDINGS](FINDINGS.md) 冒頭の「まずここを読む」を参照。本ファイルの設計は当初案で、実装との差分は下の「実装での変更点」にまとめた。
+
 ## 目的（最終ゴール）
 
 Claude との会話中に **ルート作成・充電プランを作り、それを自分の Porsche（Taycan）のナビに送る**。
@@ -34,7 +36,7 @@ flowchart TB
 
     T1 -- "POI検索" --> P
     T2 -- "chargepoint" --> P
-    A -- "ROUTE_CALCULATE /<br/>DESTINATIONS_EDIT" --> P
+    A -- "ROUTE_CALCULATE →<br/>GUIDANCE_START" --> P
     P["Porsche API<br/>api.ppa.porsche.com/app"] --> CAR["Taycan のナビ"]
 ```
 
@@ -72,13 +74,16 @@ sequenceDiagram
     Claude->>User: ルート提示して確認
     User->>Claude: 送信OK
     Claude->>MCP: send_to_car(dest/route)
-    MCP->>Porsche: POST /commands (DESTINATIONS_EDIT / ROUTE_CALCULATE)
+    MCP->>Porsche: POST /commands (ROUTE_CALCULATE)
+    MCP->>Porsche: POST /commands (GUIDANCE_START)
     Porsche->>Car: ナビに反映
-    Porsche-->>MCP: ACCEPTED → status ポーリング完了
+    Porsche-->>MCP: PERFORMED（同期応答）
     MCP-->>Claude: 送信完了
 ```
 
-### コマンド送信の内部（全コマンド共通）
+### コマンド送信の内部（非同期型のコマンド）
+
+> ナビ系の `ROUTE_CALCULATE` / `GUIDANCE_START` は同期応答（`result:"PERFORMED"`）で、ポーリングは不要（FINDINGS §10, §13.5）。下図は `ACCEPTED` を返すコマンドの場合。
 
 ```mermaid
 sequenceDiagram
@@ -111,21 +116,26 @@ sequenceDiagram
 - トークン類（`porsche.session`, `porsche_captcha.html`, `out/`）は `.gitignore` 済み。VIN 等の個人情報は
   コミットするドキュメントに書かない。
 
-## 現状と次の一手
+## 実装での変更点（当初案との差分）
 
-**済**: 環境構築（Docker/jadx）、APK 解析（ROUTE_CALCULATE payload・送信エンドポイント・コマンド/計測値一覧・
-解決API）、ライブ capability 確認（Taycan で `ROUTE_CALCULATE`/`DESTINATIONS_EDIT` 有効）、
-dry-run スクリプト作成。
+- **送信コマンド**: 当初は `DESTINATIONS_EDIT` を想定していたが、ナビに案内させるのは `ROUTE_CALCULATE` → `GUIDANCE_START`（FINDINGS §13）。`DESTINATIONS_EDIT` は保存済み目的地の編集にすぎない。
+- **目的地の解決**: Porsche の POI 検索は地名を扱えない（FINDINGS §9.2）。地名と座標の住所解決には外部ジオコーダ（Nominatim）を使う。最終目的地の住所トークンが空だと `GUIDANCE_START` が 424 になるため、この解決は必須（FINDINGS §13.6）。
+- **MCP エンドポイントの認証**: claude.ai のカスタムコネクタは Cloud Run の IAM 認証を通れない。そのため Cloud Run は未認証の呼び出しを受け付け、サーバ内に所有者専用の OAuth を実装した（FINDINGS §14.3）。
+- **送信の安全策**: dry-run が既定。dry-run の結果を読み上げ、ユーザが口頭で了承したら、`plan_token` を付けて送る。
+- **トークン**: Porsche の refresh token は更新のたびに入れ替わるため、保存先（ローカルファイル／Secret Manager）へ書き戻す。
 
-**次**（どれから着手するか要相談）:
-1. `search_destination`（POI検索）を実機で読み取りテスト（名前→座標＋参照IDが返るか）。
-2. `ROUTE_CALCULATE` を min SoC 付きで1回テスト送信 → 応答の `chargingParkUuid` 等を確認。
-3. `DESTINATIONS_EDIT` の dry-run（snapshotId 取得＋名前付き destinationEntry 組立）。
-4. MCP サーバ雛形（ツール定義）→ Cloud Run デプロイ → Secret Manager でトークン。
+## 現状
+
+**済**: APK 解析、ライブでの capability・POI 検索・`ROUTE_CALCULATE`・`GUIDANCE_START` の確認、MCP サーバの実装（別リポ）、Cloud Run へのデプロイ、claude.ai コネクタの登録。iPhone / CarPlay の音声モードから、実車ナビへの送信と実際のナビゲーションまで確認した。
 
 ## 未解決・要確認
 
+- 長距離ルートで、充電ストップが PCM に経由地として表示されるか。
+- `guidanceDestinations[]` の件数上限。
+- Cloud Run 上で、Porsche トークンの更新が Secret Manager に書き戻されるか。
 - `avoid` / `sectionTypes` / `preferredMSPs` が取り得る具体値（enum）。
-- POI検索 `search` の正確なリクエスト本文（tokens/area の必須項目）。
-- `DESTINATIONS_EDIT` の `snapshotId` の正確な取得元（`DESTINATIONS` measurement のスナップショット）。
-- `ROUTE_CALCULATE` 応答がナビに自動表示されるか、`DESTINATIONS_EDIT` 併用が要るか（実機検証で確定）。
+
+解決済み（当初の疑問）:
+- POI 検索の正確なリクエスト本文 → FINDINGS §9.1（地理クエリのみ、`orderByDistance` は不可）。
+- `DESTINATIONS_EDIT` の `snapshotId` の取得元 → `GET …?mf=DESTINATIONS` の `measurements[0].value.snapshotId`（FINDINGS §12.2）。
+- `ROUTE_CALCULATE` の結果がナビに出るか → 出ない。`GUIDANCE_START` が要る（FINDINGS §10, §13）。
